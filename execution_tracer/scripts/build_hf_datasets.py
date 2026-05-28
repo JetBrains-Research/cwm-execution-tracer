@@ -8,12 +8,12 @@ Datasets produced
 
 Usage
 -----
-    uv run python scripts/build_hf_datasets.py \\
+    uv run python execution_tracer/scripts/build_hf_datasets.py \\
         --data_dir data/dl4c \\
         --out_dir data/hf_datasets
 
 To also push to the Hub:
-    uv run python scripts/build_hf_datasets.py \\
+    uv run python execution_tracer/scripts/build_hf_datasets.py \\
         --data_dir data/dl4c \\
         --out_dir data/hf_datasets \\
         --push_to_hub \\

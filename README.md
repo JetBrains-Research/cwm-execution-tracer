@@ -117,21 +117,13 @@ python -m execution_tracer.scripts.build_benchmark \
     --out benchmark_samples \
     --context_strategy smart
 
-# 4. (Optional) Re-mine GT from the dedicated memprof/cprofile/walltime passes
-#    (peak_bytes, wall_ms, hot_methods_*)
-python scripts/update_ground_truth.py --samples_dir benchmark_samples
-
-# 5. Evaluate an LLM on the benchmark
+# 4. Evaluate an LLM on the benchmark
 python -m execution_tracer.scripts.run_evaluation \
     --samples_dir benchmark_samples \
     --out_dir eval_results \
     --model gpt-5-mini --workers 8
 
-# 6. (If GT was refreshed after evals) propagate new GT into response files
-python scripts/refresh_response_ground_truth.py \
-    --root eval_results --samples_dir benchmark_samples
-
-# 7. Build the HTML report
+# 5. Build the HTML report
 python -m execution_tracer.scripts.build_report \
     --root eval_results --out experiment_report.html
 ```
