@@ -81,7 +81,7 @@ def test_tracemalloc_function_alloc(tmp_path):
         del sys.modules["workload"]
 
     data = json.loads(out.read_text())
-    assert data["tracer_version"] == "0.3.0"
+    assert data["tracer_version"] == "0.4.0"
     assert data["memory_tracking"] == "tracemalloc"
 
     test = data["tests"]["test_a"]

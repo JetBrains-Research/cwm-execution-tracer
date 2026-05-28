@@ -2,13 +2,13 @@
 
 Usage:
     # OpenAI
-    uv run python -m swebench_tracing.scripts.run_evaluation \
+    uv run python -m execution_tracer.scripts.run_evaluation \
         --samples_dir benchmark_samples \
         --out_dir eval_results \
         --model gpt-5-mini --max_samples_per_task 10
 
     # Nebius (Qwen)
-    uv run python -m swebench_tracing.scripts.run_evaluation \
+    uv run python -m execution_tracer.scripts.run_evaluation \
         --samples_dir benchmark_samples \
         --out_dir eval_results \
         --model 'Qwen/Qwen3-30B-A3B-Instruct-2507' \
@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
-from swebench_tracing.benchmark.scoring import score, aggregate_combined
+from execution_tracer.benchmark.scoring import score, aggregate_combined
 
 
 # ── Output JSON parsing ────────────────────────────────────────────────────
@@ -444,6 +444,40 @@ def call_model_with_retries(model: str, system: str, user: str,
     if last_err is not None:
         raise last_err
     raise RuntimeError("call_model_with_retries: no attempts made")
+
+
+# ── Trace loading ──────────────────────────────────────────────────────────
+
+def load_traces(trace_dir: str) -> tuple[dict, dict]:
+    """Load trace JSON files from a run directory tree.
+
+    Walks trace_dir/<run_id>/<instance_id>/trace_output.json[.gz] and
+    returns (traces, trace_dirs) where:
+      traces[instance_id]    = parsed trace dict (most recent run wins)
+      trace_dirs[instance_id] = Path to the instance directory
+    Prefers .json.gz over .json when both are present.
+    """
+    import gzip as _gzip
+
+    traces: dict = {}
+    trace_dirs: dict = {}
+    root = Path(trace_dir)
+    for run_dir in sorted(root.iterdir()):
+        if not run_dir.is_dir():
+            continue
+        for inst_dir in sorted(run_dir.iterdir()):
+            if not inst_dir.is_dir():
+                continue
+            gz = inst_dir / "trace_output.json.gz"
+            plain = inst_dir / "trace_output.json"
+            if gz.exists():
+                with _gzip.open(gz, "rt", encoding="utf-8") as f:
+                    traces[inst_dir.name] = json.load(f)
+                trace_dirs[inst_dir.name] = inst_dir
+            elif plain.exists():
+                traces[inst_dir.name] = json.loads(plain.read_text())
+                trace_dirs[inst_dir.name] = inst_dir
+    return traces, trace_dirs
 
 
 # ── Sample iteration & scoring ─────────────────────────────────────────────
