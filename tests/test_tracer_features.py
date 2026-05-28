@@ -13,7 +13,7 @@ import importlib
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "swebench_tracing", "tracer"))
+sys.path.insert(0, os.path.join(ROOT, "execution_tracer", "tracers"))
 
 
 def _fresh_tracer(env_vars):

@@ -5,7 +5,7 @@ C and adds ~3-10% overhead in line-mode-free workloads, an order of magnitude
 better than `sys.settrace` in line mode. Output is per-function (no per-line)
 and contains no memory information by design.
 
-Function naming aligns with `swebench_tracing/tracer/injectable_tracer.py`'s
+Function naming aligns with `execution_tracer/tracer/injectable_tracer.py`'s
 format `<module>.<qualname>` so the ground-truth lists match what the
 benchmark prompts ask the model to return:
   - module: derived from `co_filename` relative to `SWEBENCH_REPO_DIR`

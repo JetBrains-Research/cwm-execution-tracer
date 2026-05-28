@@ -17,7 +17,7 @@ import time
 import pytest
 
 # Import the tracer module (not as conftest — import directly)
-from swebench_tracing.tracer import injectable_tracer as tracer
+from execution_tracer.tracers import injectable_tracer as tracer
 
 
 # ---------------------------------------------------------------------------

@@ -62,7 +62,7 @@ from swebench_tracing.harness.run_traced import (
 )
 
 PROFILER_SOURCE = (
-    Path(__file__).parent.parent / "profiler" / "cprofile_test_profiler.py")
+    Path(__file__).parent.parent / "tracers" / "cprofile_test_profiler.py")
 
 
 def _get_profiler_source() -> str:

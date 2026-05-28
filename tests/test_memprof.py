@@ -1,4 +1,4 @@
-"""Regression tests for swebench_tracing.memprof.memory_test_profiler.
+"""Regression tests for execution_tracer.memprof.memory_test_profiler.
 
 Focus is the per-test peak invariant that 0.1.0 violated: when a project
 method allocates+frees a large buffer and then control returns to a
@@ -31,7 +31,7 @@ def _load_profiler(tmp_out_path: Path):
     os.environ["SWEBENCH_REPO_DIR"] = str(here)
     os.environ["SWEBENCH_MEM_PATHS"] = ""  # accept anything under repo dir
     mod = importlib.import_module(
-        "swebench_tracing.memprof.memory_test_profiler"
+        "execution_tracer.tracers.memory_test_profiler"
     )
     importlib.reload(mod)
     return mod

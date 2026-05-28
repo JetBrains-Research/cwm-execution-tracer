@@ -65,7 +65,7 @@ from swebench_tracing.harness.run_traced import (
     _is_sympy_instance,
 )
 
-TIMER_SOURCE = Path(__file__).parent.parent / "timer" / "test_timer.py"
+TIMER_SOURCE = Path(__file__).parent.parent / "tracers" / "test_timer.py"
 
 
 def _get_timer_source() -> str:

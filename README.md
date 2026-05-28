@@ -6,16 +6,13 @@ building benchmark samples, evaluating LLMs on them, and rendering reports.
 ## What's in here
 
 ```
-swebench_tracing/
-├── tracer/                        # in-container instrumentation (injected per test)
-│   └── injectable_tracer.py       # sys.settrace / sys.monitoring tracer:
-│                                  #   outcome + exception + line-level time & memory
-├── memprof/
-│   └── memory_test_profiler.py    # sys.setprofile + tracemalloc.reset_peak per call:
-│                                  #   test-level peak + per-method exclusive alloc peak
-├── profiler/
-│   └── cprofile_test_profiler.py  # cProfile wrapper: per-method exclusive wall time
-├── timer/
+execution_tracer/
+├── tracers/                       # in-container instrumentation (injected per test)
+│   ├── injectable_tracer.py       # sys.settrace / sys.monitoring tracer:
+│   │                              #   outcome + exception + line-level time & memory
+│   ├── memory_test_profiler.py    # sys.setprofile + tracemalloc.reset_peak per call:
+│   │                              #   test-level peak + per-method exclusive alloc peak
+│   ├── cprofile_test_profiler.py  # cProfile wrapper: per-method exclusive wall time
 │   └── test_timer.py              # plain perf_counter timer (no profiler attached):
 │                                  #   clean test-level wall time
 │
@@ -45,14 +42,6 @@ swebench_tracing/
     ├── run_evaluation.py          # LLM evaluation runner (OpenAI / Anthropic /
     │                              #   OpenAI-compatible base_url for self-hosted)
     └── build_report.py            # eval results → self-contained HTML report
-
-scripts/
-├── update_ground_truth.py         # rewrite ground_truth in benchmark samples from
-│                                  #   the freshly-mined memprof/walltime/cprofile
-│                                  #   data (no re-eval; just GT refresh)
-└── refresh_response_ground_truth.py  # propagate refreshed GT into per-model
-                                   #   response files and re-score / regenerate
-                                   #   summary.json
 
 tests/                             # unit tests for the tracer + profilers + harness
 ```
@@ -112,18 +101,18 @@ that reset so the test-level high-water mark is preserved.
 pip install -e .                      # or: uv pip install -e .
 
 # 1. Mine one instance (smoke test)
-python -m swebench_tracing.scripts.run_single \
+python -m execution_tracer.scripts.run_single \
     --instance_id pytest-dev__pytest-10356 \
     --trace_level function
 
 # 2. Mine a batch — four separate passes, each independent
-python -m swebench_tracing.scripts.run_batch_traced    --run_id trace_run    --workers 4
-python -m swebench_tracing.scripts.run_batch_memprof   --run_id memprof_run  --workers 4 --only_f2p
-python -m swebench_tracing.scripts.run_batch_cprofile  --run_id cprof_run    --workers 4
-python -m swebench_tracing.scripts.run_batch_walltime  --run_id walltime_run --workers 4
+python -m execution_tracer.scripts.run_batch_traced    --run_id trace_run    --workers 4
+python -m execution_tracer.scripts.run_batch_memprof   --run_id memprof_run  --workers 4 --only_f2p
+python -m execution_tracer.scripts.run_batch_cprofile  --run_id cprof_run    --workers 4
+python -m execution_tracer.scripts.run_batch_walltime  --run_id walltime_run --workers 4
 
 # 3. Build benchmark samples from the trace pass
-python -m swebench_tracing.scripts.build_benchmark \
+python -m execution_tracer.scripts.build_benchmark \
     --trace_dir trace_results/trace_run \
     --out benchmark_samples \
     --context_strategy smart
@@ -133,7 +122,7 @@ python -m swebench_tracing.scripts.build_benchmark \
 python scripts/update_ground_truth.py --samples_dir benchmark_samples
 
 # 5. Evaluate an LLM on the benchmark
-python -m swebench_tracing.scripts.run_evaluation \
+python -m execution_tracer.scripts.run_evaluation \
     --samples_dir benchmark_samples \
     --out_dir eval_results \
     --model gpt-5-mini --workers 8
@@ -143,7 +132,7 @@ python scripts/refresh_response_ground_truth.py \
     --root eval_results --samples_dir benchmark_samples
 
 # 7. Build the HTML report
-python -m swebench_tracing.scripts.build_report \
+python -m execution_tracer.scripts.build_report \
     --root eval_results --out experiment_report.html
 ```
 

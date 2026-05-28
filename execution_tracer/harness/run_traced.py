@@ -84,7 +84,7 @@ from swebench.harness.utils import (
 )
 
 # Path to the injectable tracer module
-TRACER_SOURCE = Path(__file__).parent.parent / "tracer" / "injectable_tracer.py"
+TRACER_SOURCE = Path(__file__).parent.parent / "tracers" / "injectable_tracer.py"
 
 GIT_APPLY_CMDS = [
     "git apply --verbose",

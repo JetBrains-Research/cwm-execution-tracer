@@ -56,7 +56,7 @@ from swebench_tracing.harness.run_traced import (
 )
 
 MEMPROF_SOURCE = (
-    Path(__file__).parent.parent / "memprof" / "memory_test_profiler.py")
+    Path(__file__).parent.parent / "tracers" / "memory_test_profiler.py")
 
 
 def _get_memprof_source() -> str:
