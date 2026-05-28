@@ -49,7 +49,7 @@ from swebench.harness.utils import (
     run_threadpool,
 )
 
-from swebench_tracing.harness.run_traced import (
+from execution_tracer.harness.run_traced import (
     GIT_APPLY_CMDS,
     _copy_string_to_container,
     _extract_binary_from_container,

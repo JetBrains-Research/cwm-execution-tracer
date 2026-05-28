@@ -2,7 +2,7 @@
 run_single.py — Quick test script to run tracing on a single SWE-bench instance.
 
 Usage:
-    uv run python -m swebench_tracing.scripts.run_single \
+    uv run python -m execution_tracer.scripts.run_single \
         --instance_id django__django-16379 \
         --trace_level function
 """
@@ -77,7 +77,7 @@ def run_traced_single(
     pre_only: bool = False,
 ):
     """Run traced evaluation on a single instance using the gold patch."""
-    from swebench_tracing.harness.run_traced import main as run_traced_main
+    from execution_tracer.harness.run_traced import main as run_traced_main
 
     run_traced_main(
         dataset_name=dataset_name,

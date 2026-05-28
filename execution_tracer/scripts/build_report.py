@@ -5,7 +5,7 @@ MAE, executed-ratio, NDCG@20). Old metrics (overlap@k, LCS, ratio@k,
 bucket_acc_3, etc.) are gone.
 
 Usage:
-    uv run python -m swebench_tracing.scripts.build_report \
+    uv run python -m execution_tracer.scripts.build_report \
         --root eval_results \
         --out docs/experiment_report.html
 """
@@ -17,7 +17,7 @@ import html
 import json
 from pathlib import Path
 
-from swebench_tracing.benchmark.scoring import (
+from execution_tracer.benchmark.scoring import (
     EPS_BY_FIELD,
     aggregate_combined,
     score_combined_task,

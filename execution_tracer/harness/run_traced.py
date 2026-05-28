@@ -7,7 +7,7 @@ This module wraps the standard SWE-bench evaluation flow to:
 3. Extract trace data from the container before cleanup
 
 Usage:
-    uv run python -m swebench_tracing.harness.run_traced \
+    uv run python -m execution_tracer.harness.run_traced \
         --dataset_name SWE-bench/SWE-bench_Verified \
         --predictions_path gold \
         --instance_ids django__django-14238 \

@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from swebench_tracing.harness.run_traced import (
+from execution_tracer.harness.run_traced import (
     _extract_binary_from_container,
     _extract_file_from_container,
     _extract_patch_dirs,
@@ -28,7 +28,7 @@ from swebench_tracing.harness.run_traced import (
     _is_sympy_instance,
     patch_eval_script,
 )
-from swebench_tracing.scripts.run_batch_traced import run_trace
+from execution_tracer.scripts.run_batch_traced import run_trace
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +280,7 @@ class TestFindExistingTrace:
 
 class TestLoadTraces:
     def test_load_json(self, tmp_path):
-        from swebench_tracing.scripts.run_evaluation import load_traces
+        from execution_tracer.scripts.run_evaluation import load_traces
         # Create directory structure: trace_dir/run_id/instance_id/trace_output.json
         inst_dir = tmp_path / "run_1" / "pytest-dev__pytest-10356"
         inst_dir.mkdir(parents=True)
@@ -292,7 +292,7 @@ class TestLoadTraces:
         assert traces["pytest-dev__pytest-10356"]["tracer_version"] == "0.3.0"
 
     def test_load_gzip(self, tmp_path):
-        from swebench_tracing.scripts.run_evaluation import load_traces
+        from execution_tracer.scripts.run_evaluation import load_traces
         inst_dir = tmp_path / "run_1" / "pytest-dev__pytest-10356"
         inst_dir.mkdir(parents=True)
         trace_data = {"tests": {"test_foo": {"functions": []}}, "tracer_version": "0.3.0"}
@@ -304,7 +304,7 @@ class TestLoadTraces:
         assert traces["pytest-dev__pytest-10356"]["tracer_version"] == "0.3.0"
 
     def test_prefers_gz_over_json(self, tmp_path):
-        from swebench_tracing.scripts.run_evaluation import load_traces
+        from execution_tracer.scripts.run_evaluation import load_traces
         inst_dir = tmp_path / "run_1" / "pytest-dev__pytest-10356"
         inst_dir.mkdir(parents=True)
 
@@ -448,7 +448,7 @@ class TestRunTraceDetection:
         (inst_dir / ext).write_text("{}")
         return str(tmp_path)
 
-    @patch("swebench_tracing.scripts.run_batch_traced.subprocess.run")
+    @patch("execution_tracer.scripts.run_batch_traced.subprocess.run")
     def test_success_via_stdout(self, mock_run, tmp_path):
         """Traced: 1/1 in stdout → success even without file check."""
         mock_run.return_value = MagicMock(
@@ -457,7 +457,7 @@ class TestRunTraceDetection:
         )
         assert run_trace("test-instance", str(tmp_path)) is True
 
-    @patch("swebench_tracing.scripts.run_batch_traced.subprocess.run")
+    @patch("execution_tracer.scripts.run_batch_traced.subprocess.run")
     def test_success_via_file_despite_error_string(self, mock_run, tmp_path):
         """Trace file exists on disk → success even when stdout has error strings."""
         trace_dir = self._make_trace_dir(tmp_path, "sklearn-13779")
@@ -471,7 +471,7 @@ class TestRunTraceDetection:
         )
         assert run_trace("sklearn-13779", trace_dir) is True
 
-    @patch("swebench_tracing.scripts.run_batch_traced.subprocess.run")
+    @patch("execution_tracer.scripts.run_batch_traced.subprocess.run")
     def test_failure_when_no_file_and_error_string(self, mock_run, tmp_path):
         """No trace file + error string → failure."""
         mock_run.return_value = MagicMock(
@@ -485,7 +485,7 @@ class TestRunTraceDetection:
         )
         assert run_trace("missing-instance", str(tmp_path)) is False
 
-    @patch("swebench_tracing.scripts.run_batch_traced.subprocess.run")
+    @patch("execution_tracer.scripts.run_batch_traced.subprocess.run")
     def test_failure_no_file_no_error(self, mock_run, tmp_path):
         """No trace file and no error string → failure with 'No trace output found'."""
         mock_run.return_value = MagicMock(

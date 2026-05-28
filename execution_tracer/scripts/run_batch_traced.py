@@ -6,19 +6,19 @@ Skips instances that already have trace data + repo snapshots.
 
 Usage:
     # Run all remaining pytest-based instances
-    uv run python -m swebench_tracing.scripts.run_batch_traced \
+    uv run python -m execution_tracer.scripts.run_batch_traced \
         --mode pytest --max_instances 50
 
     # Run all remaining Django instances
-    uv run python -m swebench_tracing.scripts.run_batch_traced \
+    uv run python -m execution_tracer.scripts.run_batch_traced \
         --mode django --max_instances 50
 
     # Run specific instances
-    uv run python -m swebench_tracing.scripts.run_batch_traced \
+    uv run python -m execution_tracer.scripts.run_batch_traced \
         --instance_ids sphinx-doc__sphinx-10323 pytest-dev__pytest-10051
 
     # Dry run: show what would be run
-    uv run python -m swebench_tracing.scripts.run_batch_traced --dry_run
+    uv run python -m execution_tracer.scripts.run_batch_traced --dry_run
 """
 
 from __future__ import annotations
@@ -181,7 +181,7 @@ def run_trace(
     try:
         abs_trace_dir = str(Path(trace_output_dir).resolve())
         cmd = [
-            "uv", "run", "python", "-m", "swebench_tracing.scripts.run_single",
+            "uv", "run", "python", "-m", "execution_tracer.scripts.run_single",
             "--instance_id", instance_id,
             "--trace_level", trace_level,
             "--memory_tracking", memory_tracking,

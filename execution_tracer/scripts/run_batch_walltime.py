@@ -12,14 +12,14 @@ exist are skipped without spinning up a container.
 
 Usage:
     # Smoke test on 1 pytest + 1 Django instance:
-    uv run python -m swebench_tracing.scripts.run_batch_walltime \
+    uv run python -m execution_tracer.scripts.run_batch_walltime \
         --samples_dir benchmark_samples \
         --run_id walltime_smoke \
         --instance_ids psf__requests-1142 django__django-11066 \
         --workers 1
 
     # Full pass over the 142 instances of benchmark:
-    uv run python -m swebench_tracing.scripts.run_batch_walltime \
+    uv run python -m execution_tracer.scripts.run_batch_walltime \
         --samples_dir benchmark_samples \
         --run_id walltime_results \
         --workers 2
@@ -30,7 +30,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from swebench_tracing.harness.run_walltime import main as run_walltime_main
+from execution_tracer.harness.run_walltime import main as run_walltime_main
 
 
 def discover_instance_ids(samples_dir: Path) -> list[str]:

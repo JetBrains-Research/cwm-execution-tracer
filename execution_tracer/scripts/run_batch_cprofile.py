@@ -11,14 +11,14 @@ Resumable: instances whose outputs already exist are skipped.
 
 Usage:
     # Smoke test:
-    uv run python -m swebench_tracing.scripts.run_batch_cprofile \
+    uv run python -m execution_tracer.scripts.run_batch_cprofile \
         --samples_dir benchmark_samples \
         --run_id cprof_smoke \
         --instance_ids psf__requests-1142 django__django-10554 \
         --workers 1
 
     # Full pass:
-    uv run python -m swebench_tracing.scripts.run_batch_cprofile \
+    uv run python -m execution_tracer.scripts.run_batch_cprofile \
         --samples_dir benchmark_samples \
         --run_id cprofile_results \
         --workers 2
@@ -29,7 +29,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from swebench_tracing.harness.run_cprofile import main as run_cprofile_main
+from execution_tracer.harness.run_cprofile import main as run_cprofile_main
 
 
 def discover_instance_ids(samples_dir: Path) -> list[str]:

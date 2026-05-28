@@ -1,7 +1,7 @@
 """CLI: build benchmark samples from collected traces.
 
 Usage:
-    uv run python -m swebench_tracing.scripts.build_benchmark \
+    uv run python -m execution_tracer.scripts.build_benchmark \
         --trace_dir ./trace_results \
         --out_dir ./benchmark_samples \
         [--instance_ids ... ] [--tasks outcome_pass_fail hot_methods_time]
@@ -17,10 +17,10 @@ from pathlib import Path
 
 from datasets import load_dataset
 
-from swebench_tracing.benchmark.builder import (
+from execution_tracer.benchmark.builder import (
     GT_EXTRACTORS, build_samples_for_trace,
 )
-from swebench_tracing.benchmark.samples import write_sample, TASKS
+from execution_tracer.benchmark.samples import write_sample, TASKS
 
 
 def _find_trace_dirs(trace_root: Path) -> list[Path]:

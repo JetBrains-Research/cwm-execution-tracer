@@ -1,5 +1,6 @@
 # Folder with datasets
 data/
 
-# venv
-.venv/ 
+# Python technicalities
+.venv/
+__pycache__/

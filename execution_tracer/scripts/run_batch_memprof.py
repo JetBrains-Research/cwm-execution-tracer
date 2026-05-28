@@ -6,14 +6,14 @@ overlap with the time-only runs in `walltime_results/` or `cprofile_results/`.
 
 Usage:
     # Smoke test:
-    uv run python -m swebench_tracing.scripts.run_batch_memprof \
+    uv run python -m execution_tracer.scripts.run_batch_memprof \
         --samples_dir benchmark_samples \
         --run_id memprof_smoke \
         --instance_ids psf__requests-1142 django__django-10554 \
         --workers 1
 
     # Full pass over 142 instances:
-    uv run python -m swebench_tracing.scripts.run_batch_memprof \
+    uv run python -m execution_tracer.scripts.run_batch_memprof \
         --samples_dir benchmark_samples \
         --run_id memprof_results \
         --workers 2
@@ -24,7 +24,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from swebench_tracing.harness.run_memprof import main as run_memprof_main
+from execution_tracer.harness.run_memprof import main as run_memprof_main
 
 
 def discover_instance_ids(samples_dir: Path) -> list[str]:
