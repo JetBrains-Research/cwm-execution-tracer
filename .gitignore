@@ -1,0 +1,5 @@
+# Folder with datasets
+data/
+
+# venv
+.venv/ 
