@@ -6,8 +6,12 @@ requires-python = ">=3.13"
 dependencies = [
     "docker>=7.0.0",
     "pydantic>=2.0",
+    "typer>=0.12",
     "cwm-benchmarks",
 ]
+
+[project.scripts]
+cwm-execution-tracer = "execution_tracer.cli:main"
 
 [project.optional-dependencies]
 swebench = [

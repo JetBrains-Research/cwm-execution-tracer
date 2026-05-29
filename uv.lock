@@ -359,6 +359,7 @@ dependencies = [
     { name = "cwm-benchmarks" },
     { name = "docker" },
     { name = "pydantic" },
+    { name = "typer" },
 ]
 
 [package.optional-dependencies]
@@ -389,6 +390,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.0" },
     { name = "swebench", marker = "extra == 'legacy'", specifier = ">=3.0.0" },
     { name = "swebench", marker = "extra == 'swebench'", specifier = ">=3.0.0" },
+    { name = "typer", specifier = ">=0.12" },
 ]
 provides-extras = ["swebench", "legacy"]
 
