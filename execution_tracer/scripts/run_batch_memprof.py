@@ -24,7 +24,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from execution_tracer.harness.run_memprof import main as run_memprof_main
+from execution_tracer.legacy_swebench_harness.run_memprof import main as run_memprof_main
 
 
 def discover_instance_ids(samples_dir: Path) -> list[str]:

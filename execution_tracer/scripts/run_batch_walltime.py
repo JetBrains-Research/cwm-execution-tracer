@@ -30,7 +30,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from execution_tracer.harness.run_walltime import main as run_walltime_main
+from execution_tracer.legacy_swebench_harness.run_walltime import main as run_walltime_main
 
 
 def discover_instance_ids(samples_dir: Path) -> list[str]:

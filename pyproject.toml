@@ -35,6 +35,9 @@ cwm-benchmarks = { path = "../..", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Legacy SWE-bench harness tests require the `[legacy]` extra (swebench,
+# openai, anthropic). Run them explicitly with `pytest tests/legacy/`.
+norecursedirs = ["tests/legacy"]
 
 [build-system]
 requires = ["hatchling"]
