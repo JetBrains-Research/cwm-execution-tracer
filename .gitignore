@@ -4,6 +4,7 @@ data/
 # Python technicalities
 .venv/
 __pycache__/
+*.egg-info/
 
 # A temporary view on the benchmarks repo
  ext-cwm-benchmarks/*
