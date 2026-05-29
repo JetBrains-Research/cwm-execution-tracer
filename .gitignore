@@ -4,3 +4,6 @@ data/
 # Python technicalities
 .venv/
 __pycache__/
+
+# A temporary view on the benchmarks repo
+ ext-cwm-benchmarks/*
