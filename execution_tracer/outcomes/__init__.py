@@ -42,10 +42,12 @@ class OutcomeProvider(Protocol):
 
 from execution_tracer.outcomes.from_datapoint import FilledDatapointOutcomes
 from execution_tracer.outcomes.from_swebench_log import SweBenchLogOutcomes
+from execution_tracer.outcomes.merge import merge_outcomes_into_trace
 
 __all__ = [
     "OutcomeProvider",
     "Side",
     "FilledDatapointOutcomes",
     "SweBenchLogOutcomes",
+    "merge_outcomes_into_trace",
 ]

@@ -142,6 +142,131 @@ def test_trace_reports_side_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert result.exit_code == 1
 
 
+def test_build_samples_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`build-samples` orchestrates: locate trace → merge outcomes → fetch sources → build."""
+    from execution_tracer import cli as cli_mod
+    from execution_tracer import sources as sources_mod
+    from execution_tracer.benchmark.samples import (
+        BenchmarkSample,
+        SampleContext,
+    )
+
+    in_path = tmp_path / "filled.jsonl"
+    payload = dict(
+        _VALID_PAYLOAD,
+        base_passed_tests=[],
+        base_failed_tests=["tests/t.py::test_a"],
+        augmented_passed_tests=["tests/t.py::test_a"],
+        augmented_failed_tests=[],
+        flipped_tests=["tests/t.py::test_a"],
+        non_flipped_tests=[],
+    )
+    _write_jsonl(in_path, [payload])
+
+    traces_dir = tmp_path / "traces"
+    for side in ("base", "augmented"):
+        side_dir = traces_dir / payload["instance_id"] / side
+        side_dir.mkdir(parents=True)
+        (side_dir / "trace_output.json").write_text(
+            json.dumps(
+                {
+                    "tracer_version": "0.4.0",
+                    "instance_id": payload["instance_id"],
+                    "tests": {
+                        "tests/t.py::test_a": {
+                            "functions": [{"file": "src/x.py", "lineno": 1}],
+                        }
+                    },
+                }
+            )
+        )
+
+    # No actual docker; stub out fetch_sources entirely.
+    fetch_calls: list[tuple[str, str]] = []
+
+    def _fake_fetch(dp, side, paths, *, repo_dir, timeout):
+        fetch_calls.append((dp.instance_id, side))
+        assert "src/x.py" in set(paths)
+        return {"src/x.py": "def f(): return 1\n"}
+
+    monkeypatch.setattr(cli_mod, "fetch_sources", _fake_fetch, raising=False)
+    # The CLI does `from execution_tracer.sources import fetch_sources` at
+    # call time, so patch the module attribute too.
+    monkeypatch.setattr(sources_mod, "fetch_sources", _fake_fetch)
+
+    # And stub out the builder: it parses source files, which we don't want
+    # to wrestle with in a unit test. Just produce one fake sample per side.
+    from execution_tracer.benchmark import builder as builder_mod
+
+    def _fake_build(trace_path, snapshot_dir, meta, *, tasks, side, context_strategy):
+        sample = BenchmarkSample(
+            sample_id=f"{meta['instance_id']}::{side}",
+            task="outcome",
+            instance_id=meta["instance_id"],
+            test_nodeid="tests/t.py::test_a",
+            repo=meta["repo"],
+            base_commit=meta["base_commit"],
+            context=SampleContext(
+                test_file_path="tests/t.py",
+                test_file_content="",
+                source_files={"src/x.py": "def f(): return 1\n"},
+            ),
+            system_prompt="",
+            user_prompt="",
+            ground_truth="PASSED",
+            metric="exact",
+        )
+        return [sample]
+
+    monkeypatch.setattr(builder_mod, "build_samples_for_trace", _fake_build)
+
+    out_dir = tmp_path / "samples"
+    result = runner.invoke(
+        app,
+        [
+            "build-samples",
+            "--in", str(in_path),
+            "--traces", str(traces_dir),
+            "--out-dir", str(out_dir),
+            "--outcomes", "datapoint",
+            "--sides", "base,augmented",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert {(c[1]) for c in fetch_calls} == {"base", "augmented"}
+    manifest = json.loads((out_dir / "manifest.json").read_text())
+    assert manifest["total_samples"] == 2
+    assert manifest["instances_ok"] == 1
+    # Outcome merging happened: the trace JSON now carries an "outcome" key.
+    base_trace = json.loads(
+        (traces_dir / payload["instance_id"] / "base" / "trace_output.json").read_text()
+    )
+    assert base_trace["tests"]["tests/t.py::test_a"]["outcome"] == "FAILED"
+    aug_trace = json.loads(
+        (traces_dir / payload["instance_id"] / "augmented" / "trace_output.json").read_text()
+    )
+    assert aug_trace["tests"]["tests/t.py::test_a"]["outcome"] == "PASSED"
+
+
+def test_build_samples_rejects_unsupported_outcomes(tmp_path: Path) -> None:
+    in_path = tmp_path / "filled.jsonl"
+    _write_jsonl(in_path, [_VALID_PAYLOAD])
+
+    result = runner.invoke(
+        app,
+        [
+            "build-samples",
+            "--in", str(in_path),
+            "--traces", str(tmp_path / "traces"),
+            "--out-dir", str(tmp_path / "samples"),
+            "--outcomes", "swebench-log",
+        ],
+    )
+    assert result.exit_code != 0
+
+
 def test_adapt_swebench_writes_jsonl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
     import types

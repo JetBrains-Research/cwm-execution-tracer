@@ -1,6 +1,6 @@
 """Typer CLI for cwm-execution-tracer.
 
-Two Phase 1 subcommands:
+Three subcommands:
 
   cwm-execution-tracer trace
       --in <partial.jsonl> --out-dir <traces/> --tracer <name>
@@ -10,8 +10,10 @@ Two Phase 1 subcommands:
       --dataset SWE-bench/SWE-bench_Verified [--split test]
       [--instance-ids id1,id2,...] --out <partial.jsonl>
 
-The `build-samples` subcommand (benchmark assembly) is planned for a
-follow-up: it depends on the benchmark/ refactor in §5 of REFACTOR_PLAN.
+  cwm-execution-tracer build-samples
+      --in <filled.jsonl> --traces <traces/> --out-dir <samples/>
+      [--outcomes auto|datapoint] [--context-strategy smart|oracle]
+      [--sides base,augmented] [--repo-dir /testbed] [--tasks ...]
 """
 
 from __future__ import annotations
@@ -146,6 +148,210 @@ def adapt_swebench(
             handle.write(dp.model_dump_json() + "\n")
             count += 1
     typer.echo(f"wrote {count} rows to {out_path}", err=True)
+
+
+# ── build-samples ──────────────────────────────────────────────────────────
+
+
+def _resolve_provider(name: str, dp: Datapoint):
+    """Pick an OutcomeProvider for a single Datapoint.
+
+    `auto` (default) → `FilledDatapointOutcomes` when the row carries
+    `*_passed_tests`/`*_failed_tests`. `swebench-log` is reserved for a
+    follow-up that persists run logs alongside the trace JSON.
+    """
+    from execution_tracer.outcomes import FilledDatapointOutcomes
+
+    if name in ("auto", "datapoint"):
+        return FilledDatapointOutcomes()
+    raise typer.BadParameter(
+        f"--outcomes={name!r} is not supported yet; use 'auto' or 'datapoint' "
+        "(swebench-log support requires run-log persistence in `trace`)."
+    )
+
+
+def _locate_trace(traces_dir: Path, instance_id: str, side: str) -> Path | None:
+    """Find `<traces>/<instance>/<side>/<tracer>_output.json[.gz]`. Returns the
+    first match for any tracer (build-samples is tracer-agnostic).
+    """
+    side_dir = traces_dir / instance_id / side
+    if not side_dir.is_dir():
+        return None
+    for entry in sorted(side_dir.iterdir()):
+        if entry.is_file() and (entry.suffix == ".json" or entry.name.endswith(".json.gz")):
+            return entry
+    return None
+
+
+def _trace_file_paths(trace: dict) -> set[str]:
+    """Collect repo-relative file paths referenced by any test's functions."""
+    out: set[str] = set()
+    for test in (trace.get("tests") or {}).values():
+        for fn in test.get("functions") or []:
+            fp = fn.get("file")
+            if isinstance(fp, str) and fp:
+                out.add(fp)
+        # Test files themselves; the builder also wants these in the snapshot.
+        for fname in (test.get("lines") or {}).keys():
+            if isinstance(fname, str) and fname:
+                out.add(fname)
+    return out
+
+
+def _instance_meta_from_datapoint(dp: Datapoint) -> dict:
+    """Bridge Datapoint → the dict shape `build_samples_for_trace` expects."""
+    f2p = dp.flipped_tests or dp.base_failed_tests or []
+    return {
+        "instance_id": dp.instance_id,
+        "repo": dp.repo,
+        "base_commit": dp.base_commit,
+        "problem_statement": "",
+        "FAIL_TO_PASS": list(f2p),
+    }
+
+
+@app.command("build-samples")
+def build_samples(
+    in_path: Path = typer.Option(..., "--in", help="Filled cwm-benchmarks-style JSONL."),
+    traces_dir: Path = typer.Option(..., "--traces", help="Directory produced by `trace`."),
+    out_dir: Path = typer.Option(..., "--out-dir", help="Where benchmark samples land."),
+    outcomes: str = typer.Option(
+        "auto",
+        "--outcomes",
+        help="Outcome provider: auto|datapoint (swebench-log not yet supported here).",
+    ),
+    context_strategy: str = typer.Option(
+        "smart",
+        "--context-strategy",
+        help="Builder context strategy: smart (default) or oracle.",
+    ),
+    sides: str = typer.Option("base,augmented", "--sides", help="Comma-separated sides."),
+    repo_dir: str = typer.Option(
+        "/testbed",
+        "--repo-dir",
+        help="Container path to the repo root, used to cp source files out.",
+    ),
+    tasks: str | None = typer.Option(
+        None,
+        "--tasks",
+        help="Comma-separated subset of benchmark tasks; default: all known tasks.",
+    ),
+    timeout: int = typer.Option(
+        600, "--timeout", help="Per-side `fetch_sources` docker run timeout."
+    ),
+) -> None:
+    """Assemble benchmark samples from filled Datapoints + trace JSONs.
+
+    For each (datapoint, side):
+      1. Pick the trace JSON in `<traces>/<instance>/<side>/`.
+      2. Merge per-test outcomes from the chosen provider.
+      3. Fetch source files referenced by the trace from the container.
+      4. Call `build_samples_for_trace` and write the resulting samples.
+    """
+    from execution_tracer.benchmark.builder import build_samples_for_trace
+    from execution_tracer.benchmark.samples import TASKS, write_sample
+    from execution_tracer.outcomes import merge_outcomes_into_trace
+    from execution_tracer.sources import fetch_sources, materialize_to_dir
+
+    SIDE_TO_BUILDER = {"base": "pre", "augmented": "post"}
+
+    selected_sides = _parse_sides(sides)
+    chosen_tasks: list[str] | None = None
+    if tasks is not None:
+        chosen_tasks = [t.strip() for t in tasks.split(",") if t.strip()]
+        unknown = [t for t in chosen_tasks if t not in TASKS]
+        if unknown:
+            raise typer.BadParameter(
+                f"unknown task(s) {unknown!r}; pick from {TASKS}"
+            )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ok = fail = total_samples = 0
+    per_task: dict[str, int] = {}
+
+    import tempfile
+
+    for line_number, payload in _iter_jsonl_rows(in_path):
+        try:
+            dp = Datapoint.model_validate(payload)
+        except ValidationError as exc:
+            logger.warning("line %d: schema invalid; skipping (%s)", line_number, exc)
+            fail += 1
+            continue
+
+        provider = _resolve_provider(outcomes, dp)
+        meta = _instance_meta_from_datapoint(dp)
+
+        with tempfile.TemporaryDirectory(prefix="cwm_snap_") as tmp_root:
+            tmp_root_path = Path(tmp_root)
+            row_samples = 0
+            for side in selected_sides:
+                trace_path = _locate_trace(traces_dir, dp.instance_id, side)
+                if trace_path is None:
+                    logger.info("no trace for %s side=%s; skipping", dp.instance_id, side)
+                    continue
+
+                try:
+                    side_outcomes = provider.outcomes_for(dp, side)
+                except ValueError as exc:
+                    logger.warning(
+                        "%s side=%s: provider failed: %s; skipping",
+                        dp.instance_id, side, exc,
+                    )
+                    continue
+
+                merge_outcomes_into_trace(trace_path, side_outcomes)
+
+                trace_obj = json.loads(
+                    trace_path.read_text(encoding="utf-8")
+                ) if trace_path.suffix != ".gz" else None
+                if trace_obj is None:
+                    import gzip
+                    with gzip.open(trace_path, "rt", encoding="utf-8") as handle:
+                        trace_obj = json.load(handle)
+                paths = _trace_file_paths(trace_obj)
+
+                fetched = fetch_sources(
+                    dp, side, paths, repo_dir=repo_dir, timeout=timeout
+                )
+                snapshot_dir = tmp_root_path / side
+                materialize_to_dir(fetched, snapshot_dir)
+
+                samples = build_samples_for_trace(
+                    trace_path,
+                    snapshot_dir,
+                    meta,
+                    tasks=chosen_tasks,
+                    side=SIDE_TO_BUILDER[side],
+                    context_strategy=context_strategy,
+                )
+                for s in samples:
+                    write_sample(s, out_dir)
+                    per_task[s.task] = per_task.get(s.task, 0) + 1
+                row_samples += len(samples)
+
+        total_samples += row_samples
+        if row_samples:
+            ok += 1
+            logger.info("ok instance=%s samples=%d", dp.instance_id, row_samples)
+        else:
+            fail += 1
+            logger.info("no samples produced for instance=%s", dp.instance_id)
+
+    manifest = {
+        "input": str(in_path),
+        "traces": str(traces_dir),
+        "context_strategy": context_strategy,
+        "tasks": per_task,
+        "total_samples": total_samples,
+        "instances_ok": ok,
+        "instances_fail": fail,
+    }
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    typer.echo(
+        f"done: ok={ok} fail={fail} total_samples={total_samples}", err=True
+    )
+    raise typer.Exit(code=0 if total_samples > 0 else 1)
 
 
 def main() -> None:

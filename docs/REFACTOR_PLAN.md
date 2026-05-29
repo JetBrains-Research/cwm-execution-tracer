@@ -604,6 +604,32 @@ a traces directory. Same `--outcomes` flag as `trace` (the merger
 needs the same `{test_id: outcome}` map). Unchanged in spirit from
 today's `benchmark/build_hf_datasets.py`.
 
+**Landed (§5 pass).** For each (datapoint, side) the command:
+
+1. locates `<traces>/<instance>/<side>/<tracer>_output.json[.gz]`,
+2. resolves the `OutcomeProvider` (`auto` → `FilledDatapointOutcomes`;
+   `swebench-log` is reserved until `trace` persists run logs),
+3. merges per-test outcomes into the trace via
+   `outcomes.merge_outcomes_into_trace`,
+4. collects file paths from `trace["tests"][*]["functions"][*]["file"]`
+   plus `lines` keys and fetches them with
+   `sources.fetch_sources(datapoint, side, paths, repo_dir=...)`,
+5. calls `benchmark.builder.build_samples_for_trace` against a
+   freshly-materialized snapshot dir and writes the resulting
+   samples plus a `manifest.json`.
+
+`build_samples_for_trace` itself is untouched — the refactor's
+contract change happens at its caller, not in the builder. The
+`snapshot_dir` it consumes is now a tempdir populated on the fly via
+`sources.materialize_to_dir`, replacing the legacy harness's
+`extract_repo_snapshot` step at trace time.
+
+Gaps deferred to a follow-up:
+- `Datapoint` has no `problem_statement` field. The CLI passes an
+  empty string; prompts that reference issue text degrade gracefully.
+- `swebench-log` outcomes need `trace_one` to write `run.stdout.log`
+  alongside the trace JSON — small change, not in this pass.
+
 ---
 
 ## 7. Touch points in `cwm-benchmarks` (the rest of the repo)
