@@ -295,9 +295,9 @@ Two practical consequences of the current command shapes (e.g.
   inherited normally, so the bootstrap from §3.2 still activates.
 - **`cd /app` happens inside the command itself**, so the rootdir
   pytest sees is the repo root regardless of the container's WORKDIR.
-  Snapshot extraction (§4) needs to track that workdir; the runner
-  passes it through `CWM_TRACE_REPO_DIR` instead of hard-coding
-  `/testbed`.
+  The tracer doesn't need to know the workdir — file paths in the
+  trace JSON are absolute (from `frame.f_code.co_filename`), so any
+  later context-extraction step is workdir-independent.
 
 ---
 
@@ -340,14 +340,14 @@ Per call:
 2. Write `patch.diff` / `test_patch.diff` to the same tempdir
    (mirroring cwm-benchmarks' staging).
 3. For each requested side, build the wrapped command (`§3.3`) and
-   invoke `docker run` with the four mounts (tracer bundle ro,
-   trace-output rw, patch ro, optional test_patch ro). The actual
-   docker invocation reuses `cwm_benchmarks.docker_runner.run_state`
-   if available, falling back to a vendored equivalent so the package
-   can be used standalone.
+   invoke `cwm_benchmarks.docker_runner.run_state` with `extra_mounts`
+   (tracer bundle ro, trace-output rw) and `extra_env`
+   (`CWM_TRACE_*`). Patch / test_patch mounts are handled by
+   `run_state` itself.
 4. Trace JSON (or its `.gz` form) is read out of the side's host
    output dir, written to `out_dir/<side>/`, and returned in the
-   result.
+   result. No snapshot pass — paths in the trace JSON are absolute
+   and can be `cat`-ed on demand later (§5.1).
 
 The pre-side / post-side split that `dual_trace` used to express
 maps cleanly onto `cwm-benchmarks`' base / augmented split — same
@@ -368,11 +368,14 @@ downstream `benchmark/` code continues to work unchanged.
 - Per-repo log parser (`MAP_REPO_TO_PARSER`) is **kept**, but only
   inside `outcomes/from_swebench_log.py`. The runner itself doesn't
   know about it.
-- `extract_repo_snapshot` is **kept** and lives in `runner/` (not
-  `harness/`). It still works: it reads file paths out of the trace
-  JSON and `docker exec cat <path>` for each one. The
-  `_apply_test_patch_to_snapshot` workaround is no longer needed —
-  cwm-benchmarks does not revert the test_patch at the end of a run.
+- `extract_repo_snapshot` is **dropped from the trace-time path**.
+  Trace JSON stores absolute container paths
+  (`frame.f_code.co_filename`); the benchmark layer fetches file
+  content **on demand** when it needs to build context, by re-running
+  the same image with patches applied and `cat`-ing the path. See
+  §5.1 for the on-demand extractor. Net effect: tracing produces less
+  data and finishes faster; the snapshot step only runs for files
+  the benchmark sample actually references.
 - The Django/sympy `_trace_wrapper.py` runpy shim and
   `SWEBENCH_TRACE_SESSION_TEST_DETECT` glue. Reason: the bootstrap
   from §3 covers both pytest and unittest entry points. The shim is
@@ -499,6 +502,35 @@ SWE-bench traces (with outcomes pre-merged via the legacy harness)
 keep loading; the new path just rebuilds the equivalent dict from
 fresh runs.
 
+### 5.1 On-demand source extraction
+
+Today's `extract_repo_snapshot` captures every file touched by a
+trace at run time. The refactor moves this to **on-demand** at
+benchmark-build time:
+
+```python
+def fetch_sources(
+    datapoint: Datapoint,
+    side: Side,
+    paths: Iterable[str],            # absolute container paths from trace JSON
+) -> dict[str, str]:
+    """Spin up <datapoint.container>, apply test_patch (and patch for
+    augmented), `cat` each path, return {path: content}."""
+```
+
+One `docker run` per (datapoint, side) batches all requested files;
+results are cached on disk so repeated benchmark builds are cheap.
+Net effects:
+
+- The trace step itself stops producing `repo_snapshot/` directories.
+- For SWE-bench rows, the same mechanism works — the converted
+  `Datapoint.container` is the swebench eval image, which `cat`s its
+  files just like cwm-benchmarks images do. No swebench-specific
+  snapshot code remains.
+- If a path in the trace JSON is outside the repo (a stdlib or
+  third-party file), `fetch_sources` records it as missing rather
+  than failing. The benchmark layer already filters those out.
+
 ---
 
 ## 6. CLI shape
@@ -541,14 +573,14 @@ traces/
 └── <instance_id>/
     ├── base/
     │   └── <tracer_name>_output.json[.gz]
-    ├── augmented/
-    │   └── <tracer_name>_output.json[.gz]
-    └── repo_snapshot/                  # optional, on-by-default for `trace` tracer
-        └── ...
+    └── augmented/
+        └── <tracer_name>_output.json[.gz]
 ```
 
 This sits beside the cwm-benchmarks `<out>.failures/` convention and
 uses the same JSONL discipline (line-by-line, resumable, append-only).
+No `repo_snapshot/` directory is written; source code is fetched
+on demand by the benchmark builder (§5.1).
 
 ### 6.2 `adapt-swebench` — one-shot dataset → JSONL
 
@@ -691,8 +723,9 @@ Echoing `CURRENT_DESIGN.md §10`, all the load-bearing properties stay:
 - **Same JSON output shapes** for every tracer — existing
   `benchmark/builder.py` and `scoring.py` keep working on already-
   collected data.
-- **`(instance_id, side)` as join key**, and the repo snapshot
-  capturing the source the test ran against.
+- **`(instance_id, side)` as join key**. The "source the test ran
+  against" is reconstructed on demand at benchmark-build time from
+  the image + patches (§5.1) instead of being captured eagerly.
 
 What we add: a clear separation between **tracer source**,
 **bootstrap** (how it gets activated), **runner** (how the container
@@ -701,33 +734,33 @@ is driven), and **CLI** — currently all muddled inside
 
 ---
 
-## 10. Sharp edges flagged for review
+## 10. Sharp edges (decisions)
 
-- Some Dockerfiles in `cwm-benchmarks/environments/` may set
-  `ENV PYTHONPATH=…` themselves. The prepend in §3.3 keeps any
-  pre-existing value, but if a row's `command` does `env -i …` or
-  unsets `PYTHONPATH`, the bootstrap won't run. The doc records this
-  as a known limitation; row authors handle it the same way they
-  handle any other env-var assumption.
-- The pytest discovery path relies on `PYTEST_PLUGINS` being honored.
-  Pytest ≥ 3.0 honors it; anything older isn't supported anyway
-  because the tracer file uses Python 3 syntax.
-- A row whose `command` writes its parser output under
-  `/cwm-tracing-out/` would collide with the tracer's output mount.
-  Pick a fixed, opinionated path (`/cwm-tracing-out/`) and document
-  that it is reserved.
-- We rely on the cwm-benchmarks contract that the container's WORKDIR
-  is the repo root. The tracer itself does not need that to be true,
-  but `extract_repo_snapshot` does (paths in the trace are relative
-  to the workdir). The runner passes the effective workdir via
-  `CWM_TRACE_REPO_DIR` (e.g. `/app` for the current
-  `environments/`); if a row hops between directories inside its
-  `command`, snapshot extraction still resolves paths against that
-  one value. If a future row violates that, snapshot extraction
-  emits an empty `repo_snapshot/` and the run still succeeds.
-- Most current rows go through `/app/.venv/bin/pytest` (cwm-toy-repo,
-  dlt, rich, tenacity, spotify-downloader, flask-wtf, hvac) or
-  `python ./devscripts/run_tests.py` (yt-dlp). All inherit
+- **`env -i` / unset `PYTHONPATH` in a row's `command`.** Accepted
+  limitation. If a row strips the environment, the bootstrap won't
+  activate; recorded here so we can revisit with a workaround later
+  (candidates: a wrapper script that re-exports, or rewriting the
+  command at runner-build time).
+- **Pytest version.** Python ≥ 3.5 / pytest ≥ 3.0 is expected.
+  `PYTEST_PLUGINS` works there; nothing older is in scope.
+- **`/cwm-tracing-out/` reservation.** Treated as reserved. No row
+  in `cwm-benchmarks/environments/` writes there today; if a future
+  row needs that path, it can pick a different one. No defensive
+  code in the runner.
+- **WORKDIR / snapshot path resolution.** No longer a concern: the
+  trace JSON stores absolute container paths
+  (`frame.f_code.co_filename`), so the tracer is workdir-agnostic.
+  `CWM_TRACE_REPO_DIR` is **not** introduced. The on-demand
+  source-fetch step (§5.1) `cat`s absolute paths directly; no
+  resolution against any workdir.
+- **SWE-bench rows.** Continue to be a first-class input via
+  `adapt-swebench` (§4.4) + on-demand source fetch (§5.1). The
+  swebench eval image responds to `cat` the same way cwm-benchmarks
+  images do, so there's no special-case path in the runner or in
+  the source extractor.
+- **Command shapes.** Most current rows go through `/app/.venv/bin/pytest`
+  (cwm-toy-repo, dlt, rich, tenacity, spotify-downloader, flask-wtf,
+  hvac) or `python ./devscripts/run_tests.py` (yt-dlp). All inherit
   `PYTHONPATH` / `PYTEST_PLUGINS` normally. `hvac__09902dea` is the
   one Poetry-based instance — `poetry install --with dev,docs`
   lands packages in `/app/.venv` exactly like the uv-based images,
