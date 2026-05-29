@@ -126,6 +126,11 @@ def adapt_swebench(
         help="Comma-separated instance_ids to keep; default: all.",
     ),
     out_path: Path = typer.Option(..., "--out", help="Output cwm-benchmarks-style JSONL path."),
+    namespace: str = typer.Option(
+        "swebench",
+        "--namespace",
+        help="Docker namespace for the eval image (\"swebench\" → Hub image; empty → local build).",
+    ),
 ) -> None:
     """Convert a SWE-bench Verified split into a cwm-benchmarks JSONL.
 
@@ -143,8 +148,11 @@ def adapt_swebench(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     count = 0
+    ns_arg: str | None = namespace if namespace else None
     with out_path.open("w", encoding="utf-8") as handle:
-        for dp in adapt_swebench_dataset(dataset_name, split=split, instance_ids=wanted):
+        for dp in adapt_swebench_dataset(
+            dataset_name, split=split, instance_ids=wanted, namespace=ns_arg
+        ):
             handle.write(dp.model_dump_json() + "\n")
             count += 1
     typer.echo(f"wrote {count} rows to {out_path}", err=True)

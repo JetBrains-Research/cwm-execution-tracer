@@ -50,7 +50,11 @@ def _install_stub(monkeypatch: pytest.MonkeyPatch, spec: _StubSpec) -> None:
         START_TEST_OUTPUT=">>>>> Start Test Output",
         END_TEST_OUTPUT=">>>>> End Test Output",
     )
-    monkeypatch.setattr(adapter, "_import_swebench", lambda: (fake_const, lambda _row: spec))
+    monkeypatch.setattr(
+        adapter,
+        "_import_swebench",
+        lambda: (fake_const, lambda _row, **_kw: spec),
+    )
 
 
 def test_adapt_swebench_row_extracts_body_and_image(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -68,7 +72,11 @@ def test_adapt_swebench_row_extracts_body_and_image(monkeypatch: pytest.MonkeyPa
     assert dp.patch == _SAMPLE_ROW["patch"]
     assert dp.test_patch == _SAMPLE_ROW["test_patch"]
     assert dp.container == "sweb.eval.x86_64.demo__demo-1:latest"
-    assert dp.command == "cd /testbed && pytest -rA tests/test_x.py"
+    assert dp.command == (
+        ". /opt/miniconda3/etc/profile.d/conda.sh && "
+        "conda activate testbed && "
+        "cd /testbed && pytest -rA tests/test_x.py"
+    )
 
 
 def test_adapt_swebench_row_preserves_multiline_test_body(monkeypatch: pytest.MonkeyPatch) -> None:

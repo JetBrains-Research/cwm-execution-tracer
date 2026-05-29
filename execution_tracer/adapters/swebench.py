@@ -63,7 +63,7 @@ def _instance_image_ref(spec) -> str:
     raise AttributeError("TestSpec has no instance_image_key / instance_image_tag")
 
 
-def adapt_swebench_row(row: dict) -> Datapoint:
+def adapt_swebench_row(row: dict, *, namespace: str | None = "swebench") -> Datapoint:
     """Convert one SWE-bench Verified dataset row into a `Datapoint`.
 
     The row's `repo`, `base_commit`, `patch`, `test_patch`, and
@@ -74,16 +74,31 @@ def adapt_swebench_row(row: dict) -> Datapoint:
     `cd`s) so cwm-benchmarks' patch-application + run contract works
     unchanged.
 
+    `namespace` controls the image form: with `"swebench"` (default)
+    you get the Docker Hub-published ref
+    (`swebench/sweb.eval.x86_64.<inst_with_1776>:latest`); pass `None`
+    for the local-build form (`sweb.eval.x86_64.<inst>:latest`).
+
     The outcome list fields are left as `None`; outcomes for swebench
     rows are produced post-run by `outcomes.from_swebench_log` rather
     than baked into the row.
     """
     const, make_test_spec = _import_swebench()
-    spec = make_test_spec(row)
+    spec = make_test_spec(row, namespace=namespace)
     test_command = _extract_test_command(
         spec.eval_script, const.START_TEST_OUTPUT, const.END_TEST_OUTPUT
     )
-    command = "cd /testbed && " + test_command
+    # SWE-bench eval images ship a `testbed` conda env that the eval
+    # script activates before running tests. The body between the
+    # Start/End markers assumes that env is active, so we mirror it
+    # here when wrapping the command for cwm-benchmarks.
+    # The eval container runs commands under `/bin/sh`, where `source`
+    # is not a builtin; use POSIX `.` to load conda's profile.
+    command = (
+        ". /opt/miniconda3/etc/profile.d/conda.sh && "
+        "conda activate testbed && "
+        "cd /testbed && " + test_command
+    )
 
     return Datapoint(
         instance_id=row["instance_id"],
@@ -101,6 +116,7 @@ def adapt_swebench_dataset(
     *,
     split: str = "test",
     instance_ids: Iterable[str] | None = None,
+    namespace: str | None = "swebench",
 ) -> Iterator[Datapoint]:
     """Stream `Datapoint`s out of a Hugging Face SWE-bench split.
 
@@ -118,4 +134,4 @@ def adapt_swebench_dataset(
     for row in ds:
         if wanted is not None and row["instance_id"] not in wanted:
             continue
-        yield adapt_swebench_row(dict(row))
+        yield adapt_swebench_row(dict(row), namespace=namespace)

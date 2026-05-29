@@ -275,10 +275,11 @@ def test_adapt_swebench_writes_jsonl(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     fake_module = types.ModuleType("execution_tracer.adapters.swebench")
 
-    def _fake_adapt(dataset_name, *, split, instance_ids):
+    def _fake_adapt(dataset_name, *, split, instance_ids, namespace="swebench"):
         assert dataset_name == "stub/dataset"
         assert split == "test"
         assert instance_ids == ["a", "b"]
+        assert namespace == "swebench"
         for iid in instance_ids:
             yield Datapoint.model_validate({**_VALID_PAYLOAD, "instance_id": iid})
 
