@@ -362,6 +362,41 @@ def build_samples(
     raise typer.Exit(code=0 if total_samples > 0 else 1)
 
 
+@app.command("merge-traces")
+def merge_traces(
+    traces_dir: Path = typer.Option(
+        ..., "--traces", help="Root traces directory (<traces>/<instance>/<side>/)."
+    ),
+) -> None:
+    """Merge walltime + memprof outputs into each trace_output.json in-place.
+
+    Scans every `<instance>/<side>/` directory under `--traces`, enriches
+    `trace_output.json` with per-test tracemalloc fields (from memprof) and a
+    clean `wall_time_s` (from walltime), and overwrites the file. Run this once
+    after collecting all four tracer passes; `build-samples` then has everything
+    it needs for all tasks including `peak_rss` and `hot_methods_alloc`.
+    """
+    from execution_tracer.traces import merge_trace_outputs
+
+    ok = fail = 0
+    for instance_dir in sorted(traces_dir.iterdir()):
+        if not instance_dir.is_dir():
+            continue
+        for side_dir in sorted(instance_dir.iterdir()):
+            if not side_dir.is_dir():
+                continue
+            try:
+                n = merge_trace_outputs(side_dir)
+                logger.info("merged %s/%s (%d tests)", instance_dir.name, side_dir.name, n)
+                ok += 1
+            except FileNotFoundError as exc:
+                logger.warning("skip %s/%s: %s", instance_dir.name, side_dir.name, exc)
+                fail += 1
+
+    typer.echo(f"done: ok={ok} fail={fail}", err=True)
+    raise typer.Exit(code=0 if fail == 0 else 1)
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
