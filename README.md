@@ -1,167 +1,168 @@
-# swebench-tracing
+# cwm-execution-tracer
 
-Anonymized code slice for mining runtime observables from SWE-bench Verified instances,
-building benchmark samples, evaluating LLMs on them, and rendering reports.
+Runtime tracing for [`cwm-benchmarks`](https://github.com/JetBrains-Research/cwm-benchmarks)
+`Datapoint`s. Runs the test command in two repository states (base and
+base + patch), records what each test executed, merges per-test outcomes,
+and emits benchmark samples for LLM evaluation.
 
-## What's in here
+`cwm-benchmarks` is the source of truth for repository state, patches,
+and Docker invocation — this package layers tracing on top via bind-mounted
+bootstrap files. There is **no** per-instance Dockerfile here; the tracer
+runs inside whatever image the `Datapoint`'s `container` field points at.
+
+## Layout
 
 ```
 execution_tracer/
-├── tracers/                       # in-container instrumentation (injected per test)
-│   ├── injectable_tracer.py       # sys.settrace / sys.monitoring tracer:
-│   │                              #   outcome + exception + line-level time & memory
-│   ├── memory_test_profiler.py    # sys.setprofile + tracemalloc.reset_peak per call:
-│   │                              #   test-level peak + per-method exclusive alloc peak
-│   ├── cprofile_test_profiler.py  # cProfile wrapper: per-method exclusive wall time
-│   └── test_timer.py              # plain perf_counter timer (no profiler attached):
-│                                  #   clean test-level wall time
-│
-├── harness/                       # Docker-side orchestration (uses swebench harness)
-│   ├── run_traced.py              # outcome + line-trace pass (one or two-sided)
-│   ├── run_memprof.py             # memory-only pass; --only_f2p restricts pytest to
-│   │                              #   FAIL_TO_PASS tests for huge files
-│   ├── run_cprofile.py            # method-time pass
-│   └── run_walltime.py            # clean walltime pass
-│
+├── bootstrap/                 # sitecustomize.py + cwm_tracer_plugin.py
+│                              #   bind-mounted into the container at /cwm-tracing
+├── tracers/                   # in-container instrumentation, one file each
+│   ├── injectable_tracer.py   # sys.settrace; per-test function + line events
+│   ├── memory_test_profiler.py
+│   ├── cprofile_test_profiler.py
+│   └── test_timer.py
+├── runner/                    # Docker-side orchestration (Datapoint-native)
+│   ├── runner.py              # trace_one(dp, …) → TraceResult for each side
+│   ├── docker.py              # wraps cwm_benchmarks.docker_runner.run_state
+│   ├── script.py              # builds the in-container shell script
+│   └── spec.py                # TracerSpec registry (BY_NAME)
+├── adapters/
+│   └── swebench.py            # SWE-bench Verified row → cwm-benchmarks Datapoint
+├── outcomes/                  # Test outcome providers + trace merge
+│   ├── from_datapoint.py      # uses *_passed_tests / *_failed_tests
+│   ├── from_swebench_log.py   # parses swebench eval log (post-trace)
+│   └── merge.py               # writes outcome onto trace["tests"][nodeid]
+├── sources.py                 # on-demand source-file fetcher (cp out of container)
 ├── benchmark/
-│   ├── builder.py                 # trace JSON + repo snapshot → BenchmarkSample
-│   │                              #   (eligibility filters, GT extractors,
-│   │                              #    oracle & smart-slice context strategies,
-│   │                              #    prompt templates per sub-task)
-│   ├── samples.py                 # BenchmarkSample dataclass + on-disk layout
-│   └── scoring.py                 # per-sample metrics + cross-sample aggregation
-│                                  #   (P/R/F1, log10 linear fit, NDCG@5, Recall@5)
-│
-└── scripts/                       # CLI drivers + reporting
-    ├── run_single.py              # mine one instance
-    ├── run_batch_traced.py        # batch trace miner
-    ├── run_batch_memprof.py       # batch memprof miner
-    ├── run_batch_cprofile.py      # batch cprofile miner
-    ├── run_batch_walltime.py      # batch walltime miner
-    ├── build_benchmark.py         # traces + snapshots → benchmark samples
-    ├── run_evaluation.py          # LLM evaluation runner (OpenAI / Anthropic /
-    │                              #   OpenAI-compatible base_url for self-hosted)
-    └── build_report.py            # eval results → self-contained HTML report
-
-tests/                             # unit tests for the tracer + profilers + harness
+│   ├── builder.py             # trace JSON + source snapshot → BenchmarkSample
+│   └── samples.py             # BenchmarkSample dataclass + on-disk layout
+└── cli.py                     # Typer app: trace / adapt-swebench / build-samples
 ```
 
-## Data flow
-
-```
-SWE-bench Verified
-       │
-       ▼
-┌──────────────────┐
-│ Docker container │  one per instance, gold-patched
-└──────┬───────────┘
-       │
-       │  inject one of four passes (pre-patch + post-patch each):
-       │    • run_traced     → trace_output.json[.gz]    (outcome, lines)
-       │    • run_memprof    → memprof_output.json       (peak, methods)
-       │    • run_cprofile   → cprofile_output.json      (method times)
-       │    • run_walltime   → walltime_output.json      (test wall time)
-       ▼
-trace_results/<inst>/  memprof_results/<inst>/  cprofile_results/<inst>/  walltime_results/<inst>/
-       │
-       ▼
-build_benchmark.py  +  update_ground_truth.py
-       │                    (cross-pass GT extraction — peak_bytes, wall_ms,
-       │                     hot_methods_*, hot_lines_*)
-       ▼
-benchmark_samples/combined/*.json   (one prompt + GT per (instance, test, side))
-       │
-       ▼
-run_evaluation.py  (per model)
-       │
-       ▼
-eval_results/<model>/responses/*.json + summary.json
-       │
-       ▼
-build_report.py → experiment_report.html
-```
-
-## Per-level measurement strategy
-
-Each profiling sub-task is mined in its own pass so attached instrumentation never
-inflates the very numbers it measures.
-
-|         | **Test-level**                        | **Method-level**                        | **Line-level**                              |
-|---------|---------------------------------------|-----------------------------------------|---------------------------------------------|
-| **Time**| `walltime` pass: `perf_counter` with no profiler attached → `tests[<id>].wall_time_s` | `cprofile` pass: cProfile self-time per fully-qualified function name | `traced` pass: delta between consecutive `sys.settrace` line events, charged to the previous line |
-| **Memory** | `memprof` pass: `max(peak_traced − start_traced, peak_rss − start_rss, max(per-method inclusive_alloc_peak_max))` — peak Python-heap rise, peak process RSS rise, plus a floor at the largest single per-method peak to catch tests that free setup memory mid-run | `memprof` pass: `max(exclusive_alloc_peak_sum, exclusive_rss_delta_sum)` per method — sum over calls of per-call tracemalloc peak (catches transient allocate-then-free) combined with summed RSS deltas (catches numpy / C-extension buffers) | `traced` pass: per-line tracemalloc and RSS deltas between consecutive line events |
-
-`memprof` calls `tracemalloc.reset_peak()` on every project-frame entry so per-call
-exclusive peaks are accurate, and ratchets the test-level peak on every event before
-that reset so the test-level high-water mark is preserved.
-
-## Quick start
+## Install
 
 ```bash
-pip install -e .                      # or: uv pip install -e .
-
-# 1. Mine one instance (smoke test)
-python -m execution_tracer.scripts.run_single \
-    --instance_id pytest-dev__pytest-10356 \
-    --trace_level function
-
-# 2. Mine a batch — four separate passes, each independent
-python -m execution_tracer.scripts.run_batch_traced    --run_id trace_run    --workers 4
-python -m execution_tracer.scripts.run_batch_memprof   --run_id memprof_run  --workers 4 --only_f2p
-python -m execution_tracer.scripts.run_batch_cprofile  --run_id cprof_run    --workers 4
-python -m execution_tracer.scripts.run_batch_walltime  --run_id walltime_run --workers 4
-
-# 3. Build benchmark samples from the trace pass
-python -m execution_tracer.scripts.build_benchmark \
-    --trace_dir trace_results/trace_run \
-    --out benchmark_samples \
-    --context_strategy smart
-
-# 4. Evaluate an LLM on the benchmark
-python -m execution_tracer.scripts.run_evaluation \
-    --samples_dir benchmark_samples \
-    --out_dir eval_results \
-    --model gpt-5-mini --workers 8
-
-# 5. Build the HTML report
-python -m execution_tracer.scripts.build_report \
-    --root eval_results --out experiment_report.html
+# From the parent cwm-benchmarks checkout
+git submodule update --init
+uv sync --project src/cwm_execution_tracer --extra swebench
 ```
 
-## Tasks the benchmark evaluates
+Drop `--extra swebench` if you only need to trace pre-built `Datapoint` JSONLs
+(no Hugging Face dataset access).
 
-Each combined-task sample asks the model, given a slice of the project's source and
-the full test file, to predict — without executing the code — the runtime behavior:
+## CLI
 
-| Sub-task              | What the model predicts                                                          | Metric                                                    |
-|-----------------------|----------------------------------------------------------------------------------|-----------------------------------------------------------|
-| `outcome`             | `passed` / `failed` (AssertionError) / `error` (other exception); plus the exception class name and a 1-based failure line for non-pass cases | Precision / Recall / F1 on non-pass as positive class; exception class exact-match on non-pass GT |
-| `peak_bytes`          | Peak memory the test needs above its entry baseline, in bytes                    | log10 linear fit (slope, bias) + log10 MAE                |
-| `wall_ms`             | Total test wall-clock time in milliseconds                                       | log10 linear fit + log10 MAE                              |
-| `hot_methods_time`    | Top-20 in-project functions by exclusive wall time                               | NDCG@5 + Recall@5 (of GT top-1)                            |
-| `hot_methods_alloc`   | Top-20 in-project functions by exclusive allocation                              | NDCG@5 + Recall@5                                          |
-| `hot_lines_time`      | Top-20 `path/file.py:line` strings by wall time                                  | NDCG@5 + Recall@5                                          |
-| `hot_lines_alloc`     | Top-20 `path/file.py:line` strings by allocation                                 | NDCG@5 + Recall@5                                          |
+```bash
+uv run cwm-execution-tracer --help
+```
 
-All seven sub-tasks are emitted as a single combined JSON prompt + GT per sample.
-The model returns a single JSON object with all seven fields and is scored against
-each independently.
+Three subcommands.
+
+### `adapt-swebench` — SWE-bench Verified → cwm-benchmarks JSONL
+
+```bash
+uv run cwm-execution-tracer adapt-swebench \
+    --dataset SWE-bench/SWE-bench_Verified \
+    --instance-ids astropy__astropy-12907 \
+    --out partial.jsonl
+```
+
+Writes a partial `Datapoint` row per instance: `container` points at the
+Docker Hub-published eval image (`swebench/sweb.eval.x86_64.<id_with_1776>:latest`),
+and `command` activates the `testbed` conda env before running the test
+body that swebench framed between `>>>>> Start Test Output` / `>>>>> End Test Output`
+markers.
+
+Pass `--namespace ""` to skip the Hub-namespace rewrite if you've built the
+image locally with swebench.
+
+### `trace` — collect tracer output for both sides
+
+```bash
+uv run cwm-execution-tracer trace \
+    --in partial.jsonl --out-dir traces/ \
+    --tracer trace --repo-dir /testbed --timeout 1800
+```
+
+Per row, runs the container twice (`base` then `augmented`), each time with
+`/cwm-tracing/` (bootstrap + tracer) bind-mounted in and pytest auto-loading
+`cwm_tracer_plugin`. Emits `<traces>/<instance>/<side>/trace_output.json[.gz]`.
+
+`--tracer` selects from `BY_NAME` in `runner/spec.py`: `trace` (line + function),
+`memprof`, `cprofile`, `walltime`.
+
+### `build-samples` — traces → benchmark samples
+
+```bash
+uv run cwm-execution-tracer build-samples \
+    --in filled.jsonl --traces traces/ --out-dir samples/ \
+    --outcomes datapoint \
+    --context-strategy smart \
+    --repo-dir /testbed
+```
+
+Per (datapoint, side):
+
+1. Locate `<traces>/<instance>/<side>/trace_output.json[.gz]`.
+2. Resolve an outcome provider (`datapoint` reads `*_passed_tests` /
+   `*_failed_tests` from the row).
+3. Merge per-test outcomes onto `trace["tests"][nodeid]["outcome"]`.
+4. Walk the trace for referenced source files; `cp` them out of the
+   container into a tempdir snapshot via `sources.fetch_sources` (uses the
+   same patched container the trace ran in).
+5. Hand the trace JSON + snapshot to `benchmark.builder.build_samples_for_trace`
+   and write each `BenchmarkSample` under `<out-dir>/<task>/`.
+
+`--outcomes swebench-log` is reserved for a follow-up that persists run
+logs alongside trace JSONs.
+
+## Apple Silicon
+
+SWE-bench images are published for `linux/amd64`. Export
+`DOCKER_DEFAULT_PLATFORM=linux/amd64` before any `docker pull` or CLI
+invocation; Docker Desktop's QEMU emulation handles the rest.
 
 ## Tests
 
 ```bash
-pytest tests/
+uv run pytest -q
 ```
 
-Notable test files:
-- `test_memprof.py` — exercises the test-level peak ratchet that was the v0.2.0 → v0.2.1 fix
-- `test_tracer.py` / `test_tracer_features.py` — line + function event handling, gzip output, sysmonitoring backend
-- `test_harness.py` — docker harness scaffolding (Docker-less; mocks the swebench harness)
+The whole suite is Docker-free: every container interaction is monkeypatched
+at the `cwm_benchmarks.docker_runner.run_state` seam. Legacy harness tests
+have been moved under `tests/legacy/` and are excluded from default
+collection (require `uv sync --extra legacy` to run).
+
+## Tasks the benchmark evaluates
+
+Each sample asks the model to predict, without executing the code, the
+runtime behaviour of a single test:
+
+| Sub-task            | Prediction                                                          | Metric                       |
+|---------------------|---------------------------------------------------------------------|------------------------------|
+| `outcome`           | `passed` / `failed` (AssertionError) / `error` + exception + line   | P/R/F1, exception exact-match |
+| `peak_bytes`        | Peak memory above entry baseline, bytes                             | log10 linear fit + log10 MAE |
+| `wall_ms`           | Total test wall-clock time, milliseconds                            | log10 linear fit + log10 MAE |
+| `hot_methods_time`  | Top-20 in-project functions by exclusive wall time                  | NDCG@5 + Recall@5            |
+| `hot_methods_alloc` | Top-20 in-project functions by exclusive allocation                 | NDCG@5 + Recall@5            |
+| `hot_lines_time`    | Top-20 `path/file.py:line` strings by wall time                     | NDCG@5 + Recall@5            |
+| `hot_lines_alloc`   | Top-20 `path/file.py:line` strings by allocation                    | NDCG@5 + Recall@5            |
+
+Per-level measurement strategy (one pass per task so attached
+instrumentation doesn't inflate the very numbers it measures):
+
+|         | **Test-level**                                                          | **Method-level**                                                          | **Line-level**                                                                |
+|---------|-------------------------------------------------------------------------|---------------------------------------------------------------------------|-------------------------------------------------------------------------------|
+| **Time**| `walltime` pass: `perf_counter`, no profiler                            | `cprofile` pass: cProfile exclusive self-time per qualified function name | `trace` pass: deltas between consecutive `sys.settrace` line events           |
+| **Memory** | `memprof` pass: max of peak tracemalloc rise, peak RSS rise, and largest per-method peak | `memprof` pass: max of summed per-call tracemalloc peaks and summed RSS deltas | `trace` pass: per-line tracemalloc + RSS deltas between line events |
+
+`memprof` calls `tracemalloc.reset_peak()` on every project-frame entry so
+per-call exclusive peaks are accurate, ratcheting the test-level high-water
+mark before each reset.
 
 ## Dependencies
 
-- `swebench` — provides the Docker harness, dataset loader, and instance specs
-- `datasets` — Hugging Face datasets for loading SWE-bench Verified
-- `openai`, `anthropic` — LLM clients (`openai` is reused for OpenAI-compatible
-  endpoints like Nebius Token Factory via `--base_url`)
-- `docker` — container management (the harness drives Docker via the SDK)
+- `cwm-benchmarks` — Datapoint schema + `docker_runner` (parent package)
+- `typer` — CLI
+- `swebench` (optional, `--extra swebench`) — dataset loader + image spec
+  resolution; not needed when consuming pre-built `Datapoint` JSONLs
