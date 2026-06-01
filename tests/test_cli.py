@@ -243,11 +243,11 @@ def test_build_samples_end_to_end(
     base_trace = json.loads(
         (traces_dir / payload["instance_id"] / "base" / "trace_output.json").read_text()
     )
-    assert base_trace["tests"]["tests/t.py::test_a"]["outcome"] == "FAILED"
+    assert base_trace["tests"]["tests/t.py::test_a"]["outcome"] == "failed"
     aug_trace = json.loads(
         (traces_dir / payload["instance_id"] / "augmented" / "trace_output.json").read_text()
     )
-    assert aug_trace["tests"]["tests/t.py::test_a"]["outcome"] == "PASSED"
+    assert aug_trace["tests"]["tests/t.py::test_a"]["outcome"] == "passed"
 
 
 def test_build_samples_rejects_unsupported_outcomes(tmp_path: Path) -> None:

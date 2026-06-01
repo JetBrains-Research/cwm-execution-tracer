@@ -35,8 +35,33 @@ def test_filled_datapoint_outcomes_base_and_augmented() -> None:
     base = provider.outcomes_for(dp, "base")
     aug = provider.outcomes_for(dp, "augmented")
 
-    assert base == {"t1": "PASSED", "t2": "PASSED", "t3": "FAILED"}
-    assert aug == {"t1": "PASSED", "t2": "PASSED", "t3": "PASSED"}
+    # Outcomes must be lowercase to match what the builder expects.
+    assert base == {"t1": "passed", "t2": "passed", "t3": "failed"}
+    assert aug == {"t1": "passed", "t2": "passed", "t3": "passed"}
+
+
+def test_filled_datapoint_outcomes_skipped_and_errored() -> None:
+    dp = _partial(
+        base_passed_tests=["t1"],
+        base_failed_tests=["t2"],
+        base_skipped_tests=["t3"],
+        base_errored_tests=["t4"],
+        augmented_passed_tests=["t1", "t2"],
+        augmented_failed_tests=[],
+        augmented_skipped_tests=["t3"],
+        augmented_errored_tests=[],
+        flipped_tests=["t2"],
+        non_flipped_tests=["t1"],
+    )
+    provider = FilledDatapointOutcomes()
+
+    base = provider.outcomes_for(dp, "base")
+    aug = provider.outcomes_for(dp, "augmented")
+
+    assert base["t3"] == "skipped"
+    assert base["t4"] == "error"
+    assert "t3" in aug and aug["t3"] == "skipped"
+    assert "t4" not in aug  # not errored on augmented side
 
 
 def test_filled_datapoint_outcomes_raises_when_unfilled() -> None:

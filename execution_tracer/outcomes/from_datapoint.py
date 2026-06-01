@@ -25,9 +25,13 @@ class FilledDatapointOutcomes:
         if side == "base":
             passed = datapoint.base_passed_tests
             failed = datapoint.base_failed_tests
+            skipped = datapoint.base_skipped_tests or []
+            errored = datapoint.base_errored_tests or []
         elif side == "augmented":
             passed = datapoint.augmented_passed_tests
             failed = datapoint.augmented_failed_tests
+            skipped = datapoint.augmented_skipped_tests or []
+            errored = datapoint.augmented_errored_tests or []
         else:
             raise ValueError(f"unknown side: {side!r}")
         if passed is None or failed is None:
@@ -35,7 +39,13 @@ class FilledDatapointOutcomes:
                 f"datapoint {datapoint.instance_id} is not filled for side={side}; "
                 f"run `cwm-benchmarks build` first or pick a different provider."
             )
-        outcomes: dict[str, str] = {t: "PASSED" for t in passed}
+        # Use the same lowercase strings the tracer records and the builder
+        # expects ("passed", "failed", "error", "skipped").
+        outcomes: dict[str, str] = {t: "passed" for t in passed}
         for t in failed:
-            outcomes[t] = "FAILED"
+            outcomes[t] = "failed"
+        for t in skipped:
+            outcomes[t] = "skipped"
+        for t in errored:
+            outcomes[t] = "error"
         return outcomes
