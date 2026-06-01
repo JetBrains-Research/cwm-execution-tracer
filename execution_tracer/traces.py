@@ -5,16 +5,19 @@ Each tracer pass writes its own output file to `<traces>/<instance>/<side>/`:
   trace_output.json    — outcome, per-function timing + RSS, line-level events
   walltime_output.json — clean per-test wall_time_s (no settrace overhead)
   memprof_output.json  — per-test tracemalloc peaks + per-function alloc data
-  cprofile_output.json — (reserved; not consumed by current GT extractors)
+  cprofile_output.json — per-function exclusive_time_s via cProfile (more
+                         reliable than sys.settrace timing: setprofile fires
+                         only at function entry/exit, far lower overhead)
 
-`merge_trace_outputs` enriches `trace_output.json` in-place with the two
-fields the builder cannot compute from the trace pass alone:
+`merge_trace_outputs` enriches `trace_output.json` in-place:
 
-  • `start_traced_bytes` / `peak_traced_bytes`  (test-level, from memprof)
-  • `exclusive_alloc_bytes` per function        (from memprof's
-                                                 exclusive_alloc_peak_sum)
-  • `wall_time_s` override                      (from walltime, no-op if
-                                                 walltime file is absent)
+  • `wall_time_s` per test          ← walltime (cleanest; no profiler)
+  • `exclusive_time_s` per function ← cprofile (overwrites trace value;
+                                      lower measurement overhead)
+  • `start_traced_bytes` /
+    `peak_traced_bytes` per test    ← memprof
+  • `exclusive_alloc_bytes`
+    per function                    ← memprof's exclusive_alloc_peak_sum
 
 After merging, `trace_output.json` is the only file `build-samples` needs.
 """
@@ -58,7 +61,7 @@ def _find(side_dir: Path, stem: str) -> Path | None:
 
 
 def merge_trace_outputs(side_dir: Path) -> int:
-    """Merge walltime + memprof data into trace_output.json in `side_dir`.
+    """Merge walltime + cprofile + memprof data into trace_output.json.
 
     Returns the number of tests enriched. Raises `FileNotFoundError` if
     `trace_output.json` is absent; silently skips any missing auxiliary file.
@@ -72,12 +75,32 @@ def merge_trace_outputs(side_dir: Path) -> int:
     enriched = 0
 
     # ── walltime ──────────────────────────────────────────────────────────────
+    # Clean per-test wall_time_s: perf_counter with no profiler attached.
+    # Overrides the trace's own wall_time_s which carries settrace overhead.
     wt_path = _find(side_dir, "walltime_output")
     if wt_path is not None:
         wt = _read(wt_path)
         for nodeid, wt_test in (wt.get("tests") or {}).items():
             if nodeid in tests and wt_test.get("wall_time_s") is not None:
                 tests[nodeid]["wall_time_s"] = wt_test["wall_time_s"]
+
+    # ── cprofile ──────────────────────────────────────────────────────────────
+    # Per-function exclusive_time_s via cProfile (sys.setprofile). Lower
+    # per-event overhead than sys.settrace, so timing is more reliable.
+    # Overwrites the trace's own exclusive_time_s for matched functions.
+    cp_path = _find(side_dir, "cprofile_output")
+    if cp_path is not None:
+        cp = _read(cp_path)
+        for nodeid, cp_test in (cp.get("tests") or {}).items():
+            if nodeid not in tests:
+                continue
+            cp_funcs: dict = cp_test.get("functions") or {}
+            for f in tests[nodeid].get("functions") or []:
+                fname = f.get("func")
+                if fname and fname in cp_funcs:
+                    cf = cp_funcs[fname]
+                    if cf.get("exclusive_time_s") is not None:
+                        f["exclusive_time_s"] = cf["exclusive_time_s"]
 
     # ── memprof ───────────────────────────────────────────────────────────────
     mp_path = _find(side_dir, "memprof_output")
@@ -95,13 +118,12 @@ def merge_trace_outputs(side_dir: Path) -> int:
 
             # Per-function alloc: add exclusive_alloc_bytes to each entry in
             # the trace's functions list, keyed by the func name string.
+            # exclusive_alloc_peak_sum catches transient alloc-then-free patterns.
             mp_funcs: dict = mp_test.get("functions") or {}
             for f in t.get("functions") or []:
                 fname = f.get("func")
                 if fname and fname in mp_funcs:
                     mf = mp_funcs[fname]
-                    # exclusive_alloc_peak_sum catches transient
-                    # allocate-then-free patterns better than delta.
                     f["exclusive_alloc_bytes"] = mf.get("exclusive_alloc_peak_sum") or 0
 
             enriched += 1

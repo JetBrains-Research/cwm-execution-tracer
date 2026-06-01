@@ -94,6 +94,34 @@ def test_merge_tolerates_missing_auxiliary_files(tmp_path: Path) -> None:
     assert n == 0
 
 
+def test_merge_overwrites_exclusive_time_from_cprofile(tmp_path: Path) -> None:
+    d = _side_dir(tmp_path)
+    _write(d / "trace_output.json", {
+        "tests": {"t::test_a": {
+            "wall_time_s": 0.1,
+            "functions": [
+                {"func": "mymod.foo", "exclusive_time_s": 0.05},
+                {"func": "mymod.bar", "exclusive_time_s": 0.03},
+            ],
+        }}
+    })
+    _write(d / "cprofile_output.json", {
+        "tests": {"t::test_a": {
+            "wall_time_s": 0.09,
+            "outcome": "passed",
+            "functions": {
+                "mymod.foo": {"call_count": 1, "exclusive_time_s": 0.042, "inclusive_time_s": 0.042},
+                # mymod.bar intentionally absent — trace value should be kept
+            },
+        }}
+    })
+    merge_trace_outputs(d)
+    funcs = {f["func"]: f for f in
+             _read(d / "trace_output.json")["tests"]["t::test_a"]["functions"]}
+    assert funcs["mymod.foo"]["exclusive_time_s"] == 0.042   # overwritten by cprofile
+    assert funcs["mymod.bar"]["exclusive_time_s"] == 0.03    # kept from trace
+
+
 def test_merge_raises_when_trace_missing(tmp_path: Path) -> None:
     import pytest
     d = _side_dir(tmp_path)
