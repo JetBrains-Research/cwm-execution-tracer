@@ -116,6 +116,18 @@ Per (datapoint, side):
 `--outcomes swebench-log` is reserved for a follow-up that persists run
 logs alongside trace JSONs.
 
+### `inspect` — traces → interactive HTML report
+
+```bash
+uv run cwm-execution-tracer inspect --traces traces/ [--out report.html] [--open]
+```
+
+Walks every `<traces>/<instance>/<side>/trace_output.json`, embeds them into a
+single self-contained HTML file (default `<traces>/report.html`), and opens it
+in a browser with `--open`. The report lets you navigate by instance and side,
+inspect per-test timing/memory/function stats, and step through the full call
+sequence.
+
 ## Apple Silicon
 
 SWE-bench images are published for `linux/amd64`. Export

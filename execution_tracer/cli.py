@@ -397,6 +397,50 @@ def merge_traces(
     raise typer.Exit(code=0 if fail == 0 else 1)
 
 
+@app.command()
+def inspect(
+    traces_dir: Path = typer.Option(
+        ..., "--traces", help="Root traces directory (<traces>/<instance>/<side>/)."
+    ),
+    out_path: Path = typer.Option(
+        None,
+        "--out",
+        help="Output HTML file (default: <traces>/report.html).",
+    ),
+    open_browser: bool = typer.Option(
+        False, "--open", help="Open the report in a browser when done."
+    ),
+) -> None:
+    """Build a self-contained HTML report for browsing collected traces.
+
+    Walks every `<instance>/<side>/trace_output.json` under `--traces`, embeds
+    them into a single HTML file, and writes it to `--out`. The report lets you
+    navigate by instance and side, inspect per-test timing/memory/function
+    stats, and step through the full call sequence.
+    """
+    from execution_tracer.inspector import write_report
+
+    if not traces_dir.is_dir():
+        raise typer.BadParameter(f"{traces_dir} is not a directory")
+
+    output = out_path or (traces_dir / "report.html")
+    n_inst, n_sides, n_tests, warnings = write_report(traces_dir, output)
+    for warning in warnings:
+        logger.warning(warning)
+    if n_inst == 0:
+        typer.echo(f"error: no trace_output.json files found under {traces_dir}", err=True)
+        raise typer.Exit(code=1)
+
+    typer.echo(
+        f"wrote {output} — {n_inst} instance(s), {n_sides} side(s), {n_tests} test(s)",
+        err=True,
+    )
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(output.resolve().as_uri())
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
