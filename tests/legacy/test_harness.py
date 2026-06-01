@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from execution_tracer.harness.run_traced import (
+from execution_tracer.legacy_swebench_harness.run_traced import (
     _extract_binary_from_container,
     _extract_file_from_container,
     _extract_patch_dirs,

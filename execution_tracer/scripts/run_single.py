@@ -77,7 +77,7 @@ def run_traced_single(
     pre_only: bool = False,
 ):
     """Run traced evaluation on a single instance using the gold patch."""
-    from execution_tracer.harness.run_traced import main as run_traced_main
+    from execution_tracer.legacy_swebench_harness.run_traced import main as run_traced_main
 
     run_traced_main(
         dataset_name=dataset_name,

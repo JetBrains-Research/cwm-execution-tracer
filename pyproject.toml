@@ -1,14 +1,28 @@
 [project]
-name = "swebench-tracing"
+name = "cwm-execution-tracer"
 version = "0.1.0"
-description = "SWE-bench Verified runtime tracing: per-test outcome, wall time, memory, and method/line hotspots for LLM execution-reasoning benchmarks."
-requires-python = ">=3.12"
+description = "Execution tracing tool driven by cwm-benchmarks Datapoints; supports SWE-bench Verified via an adapter."
+requires-python = ">=3.13"
 dependencies = [
+    "docker>=7.0.0",
+    "pydantic>=2.0",
+    "typer>=0.12",
+    "cwm-benchmarks",
+]
+
+[project.scripts]
+cwm-execution-tracer = "execution_tracer.cli:main"
+
+[project.optional-dependencies]
+swebench = [
+    "swebench>=3.0.0",
+    "datasets>=3.0.0",
+]
+legacy = [
     "swebench>=3.0.0",
     "datasets>=3.0.0",
     "openai>=1.0.0",
     "anthropic>=0.40.0",
-    "docker>=7.0.0",
 ]
 
 [dependency-groups]
@@ -16,5 +30,18 @@ dev = [
     "pytest>=9.0.0",
 ]
 
+[tool.uv.sources]
+cwm-benchmarks = { path = "../..", editable = true }
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Legacy SWE-bench harness tests require the `[legacy]` extra (swebench,
+# openai, anthropic). Run them explicitly with `pytest tests/legacy/`.
+norecursedirs = ["tests/legacy"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["execution_tracer"]
