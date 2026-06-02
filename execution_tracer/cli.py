@@ -3,8 +3,11 @@
 Three subcommands:
 
   cwm-execution-tracer trace
-      --in <partial.jsonl> --out-dir <traces/> --tracer <name>
-      [--sides base,augmented] [--repo-dir /app] [--timeout 1800]
+      --in <partial.jsonl> --out-dir <traces/>
+      [--tracer <name>] [--sides base,augmented] [--repo-dir /app]
+      [--timeout 1800]
+      (default: run all tracers per side and merge into trace_output.json;
+       --tracer <name> runs a single tracer without merging)
 
   cwm-execution-tracer adapt-swebench
       --dataset SWE-bench/SWE-bench_Verified [--split test]
@@ -70,15 +73,37 @@ def _parse_sides(value: str) -> tuple[str, ...]:
 def trace(
     in_path: Path = typer.Option(..., "--in", help="cwm-benchmarks-style partial/filled JSONL."),
     out_dir: Path = typer.Option(..., "--out-dir", help="Where trace JSONs land (one subdir per instance)."),
-    tracer: str = typer.Option("trace", "--tracer", help=f"Tracer name; one of {sorted(TRACER_BY_NAME)}."),
+    tracer: str | None = typer.Option(
+        None,
+        "--tracer",
+        help=(
+            "Run a single tracer without merging "
+            f"(one of {sorted(TRACER_BY_NAME)}). "
+            "Default: run all tracers per side and merge into trace_output.json."
+        ),
+    ),
     sides: str = typer.Option("base,augmented", "--sides", help="Comma-separated sides to run."),
     repo_dir: str = typer.Option("/app", "--repo-dir", help="Container path to the repo root (used to scope tracing)."),
     timeout: int = typer.Option(1800, "--timeout", help="Per-side docker run timeout in seconds."),
 ) -> None:
-    """Trace every Datapoint in `--in` and write JSONs into `--out-dir`."""
-    if tracer not in TRACER_BY_NAME:
-        raise typer.BadParameter(f"unknown tracer {tracer!r}; pick from {sorted(TRACER_BY_NAME)}")
-    spec = TRACER_BY_NAME[tracer]
+    """Trace every Datapoint in `--in` and write JSONs into `--out-dir`.
+
+    By default runs every tracer (trace, walltime, memprof, cprofile) per side,
+    then merges their outputs into a single enriched `trace_output.json` — the
+    only file `build-samples` needs. Pass `--tracer <name>` to run just one
+    tracer and skip merging.
+    """
+    from execution_tracer.traces import merge_trace_outputs
+
+    if tracer is not None:
+        if tracer not in TRACER_BY_NAME:
+            raise typer.BadParameter(f"unknown tracer {tracer!r}; pick from {sorted(TRACER_BY_NAME)}")
+        specs = [TRACER_BY_NAME[tracer]]
+        do_merge = False
+    else:
+        specs = list(TRACER_BY_NAME.values())
+        do_merge = True
+
     selected_sides = _parse_sides(sides)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -91,22 +116,39 @@ def trace(
             fail += 1
             continue
 
-        logger.info("tracing instance=%s tracer=%s", dp.instance_id, spec.name)
-        result = trace_one(
-            dp,
-            tracer_spec=spec,
-            out_dir=out_dir,
-            timeout=timeout,
-            sides=selected_sides,
-            repo_dir=repo_dir,
-        )
-        if result.ok:
+        row_ok = True
+        for spec in specs:
+            logger.info("tracing instance=%s tracer=%s", dp.instance_id, spec.name)
+            result = trace_one(
+                dp,
+                tracer_spec=spec,
+                out_dir=out_dir,
+                timeout=timeout,
+                sides=selected_sides,
+                repo_dir=repo_dir,
+            )
+            if result.ok:
+                logger.info("ok instance=%s tracer=%s", dp.instance_id, spec.name)
+            else:
+                row_ok = False
+                errs = ", ".join(f"{s}={sr.error}" for s, sr in result.sides.items() if sr.error)
+                logger.warning("fail instance=%s tracer=%s %s", dp.instance_id, spec.name, errs)
+
+        if do_merge:
+            for side in selected_sides:
+                side_dir = out_dir / dp.instance_id / side
+                try:
+                    n = merge_trace_outputs(side_dir)
+                    logger.info("merged %s/%s (%d tests)", dp.instance_id, side, n)
+                except FileNotFoundError as exc:
+                    logger.warning("skip merge %s/%s: %s", dp.instance_id, side, exc)
+
+        if row_ok:
             ok += 1
             logger.info("ok instance=%s", dp.instance_id)
         else:
             fail += 1
-            errs = ", ".join(f"{s}={sr.error}" for s, sr in result.sides.items() if sr.error)
-            logger.warning("fail instance=%s %s", dp.instance_id, errs)
+            logger.warning("fail instance=%s", dp.instance_id)
 
     typer.echo(f"done: ok={ok} fail={fail}", err=True)
     raise typer.Exit(code=0 if fail == 0 else 1)
