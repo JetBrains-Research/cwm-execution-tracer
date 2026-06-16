@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from cwm_benchmarks.docker_runner import DockerError, RunResult
-from cwm_benchmarks.schema import Datapoint
+from cwm_benchmarks.schema import StateDatapoint
 
 from execution_tracer import sources as sources_mod
 from execution_tracer.sources import (
@@ -17,18 +17,17 @@ from execution_tracer.sources import (
 )
 
 
-def _datapoint(**overrides) -> Datapoint:
+def _datapoint(**overrides) -> StateDatapoint:
     payload = {
         "instance_id": "demo__demo-1",
         "repo": "demo/demo",
         "base_commit": "a" * 40,
         "patch": "diff --git a/src/x.py b/src/x.py\n--- a/src/x.py\n+++ b/src/x.py\n@@\n-1\n+2\n",
-        "test_patch": "diff --git a/tests/t.py b/tests/t.py\n--- a/tests/t.py\n+++ b/tests/t.py\n@@\n-a\n+b\n",
         "container": "demo:latest",
         "command": "pytest",
     }
     payload.update(overrides)
-    return Datapoint.model_validate(payload)
+    return StateDatapoint.model_validate(payload)
 
 
 def test_build_extract_command_targets_repo_dir_and_paths_file() -> None:
@@ -40,13 +39,7 @@ def test_build_extract_command_targets_repo_dir_and_paths_file() -> None:
 
 
 def test_fetch_sources_returns_empty_when_no_paths() -> None:
-    dp = _datapoint()
-    assert fetch_sources(dp, "base", [], repo_dir="/testbed") == {}
-
-
-def test_fetch_sources_rejects_unknown_side() -> None:
-    with pytest.raises(ValueError, match="unknown side"):
-        fetch_sources(_datapoint(), "weird", ["src/x.py"], repo_dir="/testbed")  # type: ignore[arg-type]
+    assert fetch_sources(_datapoint(), [], repo_dir="/testbed") == {}
 
 
 def test_fetch_sources_reads_files_from_mount_after_run(
@@ -69,10 +62,8 @@ def test_fetch_sources_reads_files_from_mount_after_run(
 
     monkeypatch.setattr(sources_mod, "run_state", _fake_run_state)
 
-    dp = _datapoint()
     result = fetch_sources(
-        dp,
-        "augmented",
+        _datapoint(),
         ["src/x.py", "src/missing.py", "tests/t.py"],
         repo_dir="/testbed",
     )
@@ -81,13 +72,12 @@ def test_fetch_sources_reads_files_from_mount_after_run(
         "src/x.py": "print('augmented')\n",
         "tests/t.py": "assert True\n",
     }
-    # Augmented side passes a patch_path; base would not.
+    # A state carrying a patch passes a patch_path; a bare base would not.
     assert captured["patch_path"] is not None
-    assert captured["test_patch_path"] is not None
     assert captured["image"] == "demo:latest"
 
 
-def test_fetch_sources_base_side_omits_patch(
+def test_fetch_sources_base_state_omits_patch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured: dict = {}
@@ -97,7 +87,7 @@ def test_fetch_sources_base_side_omits_patch(
         return RunResult(exit_code=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(sources_mod, "run_state", _fake_run_state)
-    fetch_sources(_datapoint(), "base", ["src/x.py"], repo_dir="/testbed")
+    fetch_sources(_datapoint(patch=None), ["src/x.py"], repo_dir="/testbed")
     assert captured["patch_path"] is None
 
 
@@ -108,7 +98,7 @@ def test_fetch_sources_returns_empty_on_docker_error(
         raise DockerError("nope", stdout=b"", stderr=b"")
 
     monkeypatch.setattr(sources_mod, "run_state", _boom)
-    assert fetch_sources(_datapoint(), "base", ["src/x.py"], repo_dir="/testbed") == {}
+    assert fetch_sources(_datapoint(), ["src/x.py"], repo_dir="/testbed") == {}
 
 
 def test_materialize_to_dir_writes_nested_files(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""Tests for the SWE-bench → Datapoint adapter.
+"""Tests for the SWE-bench → single-state Datapoint adapter.
 
 Network-free: swebench's `make_test_spec` is monkeypatched to return a
 stub object so we exercise the conversion logic without depending on
@@ -57,26 +57,34 @@ def _install_stub(monkeypatch: pytest.MonkeyPatch, spec: _StubSpec) -> None:
     )
 
 
-def test_adapt_swebench_row_extracts_body_and_image(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_adapt_swebench_row_yields_base_and_augmented_pair(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _StubSpec(
         eval_script=_eval_script("pytest -rA tests/test_x.py"),
         instance_image_key="sweb.eval.x86_64.demo__demo-1:latest",
     )
     _install_stub(monkeypatch, spec)
 
-    dp = adapter.adapt_swebench_row(_SAMPLE_ROW)
+    base, augmented = adapter.adapt_swebench_row(_SAMPLE_ROW)
 
-    assert dp.instance_id == "demo__demo-1"
-    assert dp.repo == "demo/demo"
-    assert dp.base_commit == "a" * 40
-    assert dp.patch == _SAMPLE_ROW["patch"]
-    assert dp.test_patch == _SAMPLE_ROW["test_patch"]
-    assert dp.container == "sweb.eval.x86_64.demo__demo-1:latest"
-    assert dp.command == (
+    expected_command = (
         ". /opt/miniconda3/etc/profile.d/conda.sh && "
         "conda activate testbed && "
         "cd /testbed && pytest -rA tests/test_x.py"
     )
+    # Both states share repo/base_commit/container/command.
+    for dp in (base, augmented):
+        assert dp.repo == "demo/demo"
+        assert dp.base_commit == "a" * 40
+        assert dp.container == "sweb.eval.x86_64.demo__demo-1:latest"
+        assert dp.command == expected_command
+
+    # base side: tests present, fix absent.
+    assert base.instance_id == "demo__demo-1"
+    assert base.patch == _SAMPLE_ROW["test_patch"]
+
+    # augmented side: tests + gold patch, linked by base_instance_id.
+    assert augmented.instance_id == "demo__demo-1__gold"
+    assert augmented.patch == _SAMPLE_ROW["test_patch"] + _SAMPLE_ROW["patch"]
 
 
 def test_adapt_swebench_row_preserves_multiline_test_body(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -84,13 +92,13 @@ def test_adapt_swebench_row_preserves_multiline_test_body(monkeypatch: pytest.Mo
     spec = _StubSpec(eval_script=_eval_script(body), instance_image_key="img:1")
     _install_stub(monkeypatch, spec)
 
-    dp = adapter.adapt_swebench_row(_SAMPLE_ROW)
+    base, _augmented = adapter.adapt_swebench_row(_SAMPLE_ROW)
 
-    assert "tox -e py39 -- tests/foo.py" in dp.command
-    assert "make test" in dp.command
+    assert "tox -e py39 -- tests/foo.py" in base.command
+    assert "make test" in base.command
 
 
-def test_adapt_swebench_row_normalises_empty_test_patch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_adapt_swebench_row_empty_test_patch_leaves_base_bare(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _StubSpec(
         eval_script=_eval_script("pytest"),
         instance_image_key="img:1",
@@ -98,8 +106,10 @@ def test_adapt_swebench_row_normalises_empty_test_patch(monkeypatch: pytest.Monk
     _install_stub(monkeypatch, spec)
     row = dict(_SAMPLE_ROW, test_patch="")
 
-    dp = adapter.adapt_swebench_row(row)
-    assert dp.test_patch is None
+    base, augmented = adapter.adapt_swebench_row(row)
+    # No test_patch → base has no patch; augmented carries just the gold patch.
+    assert base.patch is None
+    assert augmented.patch == _SAMPLE_ROW["patch"]
 
 
 def test_adapt_swebench_row_rejects_missing_markers(monkeypatch: pytest.MonkeyPatch) -> None:

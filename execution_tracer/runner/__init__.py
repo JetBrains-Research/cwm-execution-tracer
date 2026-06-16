@@ -1,4 +1,4 @@
-"""Runner: drive a tracer against a cwm-benchmarks Datapoint inside Docker."""
+"""Runner: drive a tracer against a single-state cwm-benchmarks Datapoint inside Docker."""
 
 from execution_tracer.runner.runner import TraceResult, trace_one
 from execution_tracer.runner.spec import (

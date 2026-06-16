@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
-from cwm_benchmarks.schema import Datapoint
-
-Side = Literal["base", "augmented"]
-
+from cwm_benchmarks.schema import StateDatapoint
 
 _SWEBENCH_INSTALL_HINT = (
     "swebench is required to grade SWE-bench logs. "
@@ -40,14 +35,13 @@ class SweBenchLogOutcomes:
 
     def outcomes_for(
         self,
-        datapoint: Datapoint,
-        side: Side,
+        datapoint: StateDatapoint,
         run_log: bytes | None = None,
     ) -> dict[str, str]:
         if run_log is None:
             raise ValueError(
                 f"SweBenchLogOutcomes requires the container stdout for "
-                f"{datapoint.instance_id} side={side}; pass it via run_log."
+                f"{datapoint.instance_id}; pass it via run_log."
             )
         parser_map = self._parser_map or _load_parser_map()
         try:
