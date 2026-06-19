@@ -5,6 +5,7 @@ Three subcommands:
   cwm-execution-tracer trace
       --in <partial.jsonl | hf-repo-id> --out-dir <traces/>
       [--instance-id ID ...] [--tracer <name>] [--repo-dir /app] [--timeout 1800]
+      [--push/--no-push]
       (default: run all tracers and merge into trace_output.json;
        --tracer <name> runs a single tracer without merging. Each row is
        traced once — its patch is applied when present, otherwise the bare
@@ -27,9 +28,16 @@ import logging
 import sys
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 import typer
-from cwm_benchmarks.dataset_io import resolve_source
+from cwm_benchmarks.dataset_io import (
+    commit_description,
+    load_existing_rows,
+    push_rows,
+    resolve_source,
+    upsert_rows,
+)
 from cwm_benchmarks.schema import StateDatapoint, base_instance_id
 from pydantic import ValidationError
 
@@ -58,6 +66,14 @@ def _iter_jsonl_rows(path: Path) -> Iterable[tuple[int, dict]]:
             yield line_number, payload
 
 
+def _load_trace_artifacts(instance_dir: Path) -> dict[str, Any]:
+    """Parse every ``<tracer>_output.json`` in an instance dir into ``{stem: contents}``."""
+    return {
+        path.stem: json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted(instance_dir.glob("*_output.json"))
+    }
+
+
 @app.command()
 def trace(
     in_path: str = typer.Option(
@@ -82,6 +98,14 @@ def trace(
     ),
     repo_dir: str = typer.Option("/app", "--repo-dir", help="Container path to the repo root (used to scope tracing)."),
     timeout: int = typer.Option(1800, "--timeout", help="Per-state docker run timeout in seconds."),
+    push: bool = typer.Option(
+        False,
+        "--push/--no-push",
+        help=(
+            "Embed each row's trace artifacts under metadata['traces'] and push the updated rows "
+            "to the HF dataset (the --in repo, or the default dataset for a JSONL input)."
+        ),
+    ),
 ) -> None:
     """Trace every single-state row in `--in` and write JSONs into `--out-dir`.
 
@@ -91,6 +115,11 @@ def trace(
     merges their outputs into a single enriched `trace_output.json` — the
     only file `build-samples` needs. Pass `--tracer <name>` to run just one
     tracer and skip merging.
+
+    With `--push` (off by default), each row's trace artifacts are read back
+    from `<out-dir>/<instance_id>/`, embedded under `metadata["traces"]` keyed
+    by file stem, and the updated rows are pushed to the HF dataset, mirroring
+    `collect`.
     """
     from execution_tracer.traces import merge_trace_outputs
 
@@ -105,7 +134,7 @@ def trace(
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    rows, _ = resolve_source(in_path)
+    rows, push_repo = resolve_source(in_path)
 
     if instance_ids:
         rows_by_id = {row["instance_id"]: row for row in rows}
@@ -115,6 +144,7 @@ def trace(
             raise typer.Exit(code=2)
         rows = [rows_by_id[iid] for iid in instance_ids]
 
+    traced_rows: dict[str, dict[str, Any]] = {}
     ok = fail = 0
     for index, payload in enumerate(rows, start=1):
         try:
@@ -140,13 +170,20 @@ def trace(
                 row_ok = False
                 logger.warning("fail instance=%s tracer=%s %s", dp.instance_id, spec.name, result.error)
 
+        instance_dir = out_dir / dp.instance_id
         if do_merge:
-            instance_dir = out_dir / dp.instance_id
             try:
                 n = merge_trace_outputs(instance_dir)
                 logger.info("merged %s (%d tests)", dp.instance_id, n)
             except FileNotFoundError as exc:
                 logger.warning("skip merge %s: %s", dp.instance_id, exc)
+
+        if push and row_ok:
+            artifacts = _load_trace_artifacts(instance_dir)
+            if artifacts:
+                row = dp.model_dump()
+                row["metadata"]["traces"] = artifacts
+                traced_rows[dp.instance_id] = row
 
         if row_ok:
             ok += 1
@@ -154,6 +191,20 @@ def trace(
         else:
             fail += 1
             logger.warning("fail instance=%s", dp.instance_id)
+
+    if not push:
+        typer.echo("Skipping push (--no-push).", err=True)
+    elif not traced_rows:
+        typer.echo("No traces produced; dataset unchanged.", err=True)
+    else:
+        merged = upsert_rows(load_existing_rows(push_repo), traced_rows)
+        push_rows(
+            push_repo,
+            merged,
+            commit_message=f"Add traces to metadata ({len(traced_rows)} row(s))",
+            commit_description=commit_description(list(traced_rows)),
+        )
+        typer.echo(f"Pushed {len(traced_rows)} traced row(s) to {push_repo}.", err=True)
 
     typer.echo(f"done: ok={ok} fail={fail}", err=True)
     raise typer.Exit(code=0 if fail == 0 else 1)
@@ -520,6 +571,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stderr,
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     app()
 
 
