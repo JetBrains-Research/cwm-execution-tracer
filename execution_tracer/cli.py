@@ -4,7 +4,7 @@ Three subcommands:
 
   cwm-execution-tracer trace
       --in <partial.jsonl | hf-repo-id> --out-dir <traces/>
-      [--tracer <name>] [--repo-dir /app] [--timeout 1800]
+      [--instance-id ID ...] [--tracer <name>] [--repo-dir /app] [--timeout 1800]
       (default: run all tracers and merge into trace_output.json;
        --tracer <name> runs a single tracer without merging. Each row is
        traced once — its patch is applied when present, otherwise the bare
@@ -65,6 +65,11 @@ def trace(
         "--in",
         help="cwm-benchmarks-style partial/filled JSONL file, or an HF dataset repo id.",
     ),
+    instance_ids: list[str] = typer.Option(
+        [],
+        "--instance-id",
+        help="Trace only specific row(s) by instance_id. Repeatable; default: all rows.",
+    ),
     out_dir: Path = typer.Option(..., "--out-dir", help="Where trace JSONs land (one subdir per instance)."),
     tracer: str | None = typer.Option(
         None,
@@ -101,6 +106,14 @@ def trace(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     rows, _ = resolve_source(in_path)
+
+    if instance_ids:
+        rows_by_id = {row["instance_id"]: row for row in rows}
+        missing = [iid for iid in instance_ids if iid not in rows_by_id]
+        if missing:
+            typer.echo(f"error: instance_id(s) not found in {in_path}: {', '.join(missing)}", err=True)
+            raise typer.Exit(code=2)
+        rows = [rows_by_id[iid] for iid in instance_ids]
 
     ok = fail = 0
     for index, payload in enumerate(rows, start=1):
