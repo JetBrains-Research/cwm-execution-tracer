@@ -3,7 +3,7 @@
 Three subcommands:
 
   cwm-execution-tracer trace
-      --in <partial.jsonl> --out-dir <traces/>
+      --in <partial.jsonl | hf-repo-id> --out-dir <traces/>
       [--tracer <name>] [--repo-dir /app] [--timeout 1800]
       (default: run all tracers and merge into trace_output.json;
        --tracer <name> runs a single tracer without merging. Each row is
@@ -29,6 +29,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import typer
+from cwm_benchmarks.dataset_io import resolve_source
 from cwm_benchmarks.schema import StateDatapoint, base_instance_id
 from pydantic import ValidationError
 
@@ -59,7 +60,11 @@ def _iter_jsonl_rows(path: Path) -> Iterable[tuple[int, dict]]:
 
 @app.command()
 def trace(
-    in_path: Path = typer.Option(..., "--in", help="cwm-benchmarks-style partial/filled JSONL."),
+    in_path: str = typer.Option(
+        ...,
+        "--in",
+        help="cwm-benchmarks-style partial/filled JSONL file, or an HF dataset repo id.",
+    ),
     out_dir: Path = typer.Option(..., "--out-dir", help="Where trace JSONs land (one subdir per instance)."),
     tracer: str | None = typer.Option(
         None,
@@ -95,12 +100,14 @@ def trace(
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    rows, _ = resolve_source(in_path)
+
     ok = fail = 0
-    for line_number, payload in _iter_jsonl_rows(in_path):
+    for index, payload in enumerate(rows, start=1):
         try:
             dp = StateDatapoint.model_validate(payload)
         except ValidationError as exc:
-            logger.warning("line %d: schema invalid; skipping (%s)", line_number, exc)
+            logger.warning("row %d: schema invalid; skipping (%s)", index, exc)
             fail += 1
             continue
 
