@@ -1,43 +1,32 @@
-"""Outcome provider for cwm-benchmarks-built (filled) Datapoints."""
+"""Outcome provider for cwm-benchmarks-built (filled) single-state Datapoints."""
 
 from __future__ import annotations
 
-from typing import Literal
-
-from cwm_benchmarks.schema import Datapoint
-
-Side = Literal["base", "augmented"]
+from cwm_benchmarks.schema import StateDatapoint
 
 
 class FilledDatapointOutcomes:
-    """Reads outcomes off a row already filled by `cwm-benchmarks build`.
+    """Reads outcomes off a single-state row already filled by the collector.
 
-    Pure dict manipulation, no I/O. Raises `ValueError` if the row's
-    outcome fields aren't populated for the requested side.
+    Pure dict manipulation, no I/O. A single-state row carries its own
+    outcomes, so there is no `side` to select: the `{test_id: outcome}`
+    map is built from this state's `passed/failed/skipped/errored_tests`.
+    Raises `ValueError` if the row's outcome fields aren't populated.
     """
 
     def outcomes_for(
         self,
-        datapoint: Datapoint,
-        side: Side,
+        datapoint: StateDatapoint,
         run_log: bytes | None = None,
     ) -> dict[str, str]:
-        if side == "base":
-            passed = datapoint.base_passed_tests
-            failed = datapoint.base_failed_tests
-            skipped = datapoint.base_skipped_tests or []
-            errored = datapoint.base_errored_tests or []
-        elif side == "augmented":
-            passed = datapoint.augmented_passed_tests
-            failed = datapoint.augmented_failed_tests
-            skipped = datapoint.augmented_skipped_tests or []
-            errored = datapoint.augmented_errored_tests or []
-        else:
-            raise ValueError(f"unknown side: {side!r}")
+        passed = datapoint.passed_tests
+        failed = datapoint.failed_tests
+        skipped = datapoint.skipped_tests or []
+        errored = datapoint.errored_tests or []
         if passed is None or failed is None:
             raise ValueError(
-                f"datapoint {datapoint.instance_id} is not filled for side={side}; "
-                f"run `cwm-benchmarks build` first or pick a different provider."
+                f"datapoint {datapoint.instance_id} is not filled; "
+                f"run the collector first or pick a different provider."
             )
         # Use the same lowercase strings the tracer records and the builder
         # expects ("passed", "failed", "error", "skipped").

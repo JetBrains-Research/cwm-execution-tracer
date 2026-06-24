@@ -1,14 +1,14 @@
-"""Tests for the two Phase 1 OutcomeProvider implementations."""
+"""Tests for the two OutcomeProvider implementations."""
 
 from __future__ import annotations
 
 import pytest
-from cwm_benchmarks.schema import Datapoint
+from cwm_benchmarks.schema import StateDatapoint
 
 from execution_tracer.outcomes import FilledDatapointOutcomes, SweBenchLogOutcomes
 
 
-def _partial(**overrides) -> Datapoint:
+def _partial(**overrides) -> StateDatapoint:
     payload = {
         "instance_id": "demo__demo-1",
         "repo": "demo/demo",
@@ -18,66 +18,44 @@ def _partial(**overrides) -> Datapoint:
         "command": "pytest",
     }
     payload.update(overrides)
-    return Datapoint.model_validate(payload)
+    return StateDatapoint.model_validate(payload)
 
 
-def test_filled_datapoint_outcomes_base_and_augmented() -> None:
+def test_filled_datapoint_outcomes_reads_own_state() -> None:
     dp = _partial(
-        base_passed_tests=["t1", "t2"],
-        base_failed_tests=["t3"],
-        augmented_passed_tests=["t1", "t2", "t3"],
-        augmented_failed_tests=[],
-        flipped_tests=["t3"],
-        non_flipped_tests=["t1", "t2"],
+        passed_tests=["t1", "t2"],
+        failed_tests=["t3"],
+        skipped_tests=[],
+        errored_tests=[],
+        discovery_errors=[],
     )
-    provider = FilledDatapointOutcomes()
-
-    base = provider.outcomes_for(dp, "base")
-    aug = provider.outcomes_for(dp, "augmented")
-
     # Outcomes must be lowercase to match what the builder expects.
-    assert base == {"t1": "passed", "t2": "passed", "t3": "failed"}
-    assert aug == {"t1": "passed", "t2": "passed", "t3": "passed"}
+    assert FilledDatapointOutcomes().outcomes_for(dp) == {
+        "t1": "passed",
+        "t2": "passed",
+        "t3": "failed",
+    }
 
 
 def test_filled_datapoint_outcomes_skipped_and_errored() -> None:
     dp = _partial(
-        base_passed_tests=["t1"],
-        base_failed_tests=["t2"],
-        base_skipped_tests=["t3"],
-        base_errored_tests=["t4"],
-        augmented_passed_tests=["t1", "t2"],
-        augmented_failed_tests=[],
-        augmented_skipped_tests=["t3"],
-        augmented_errored_tests=[],
-        flipped_tests=["t2"],
-        non_flipped_tests=["t1"],
+        passed_tests=["t1"],
+        failed_tests=["t2"],
+        skipped_tests=["t3"],
+        errored_tests=["t4"],
+        discovery_errors=[],
     )
-    provider = FilledDatapointOutcomes()
+    outcomes = FilledDatapointOutcomes().outcomes_for(dp)
 
-    base = provider.outcomes_for(dp, "base")
-    aug = provider.outcomes_for(dp, "augmented")
-
-    assert base["t3"] == "skipped"
-    assert base["t4"] == "error"
-    assert "t3" in aug and aug["t3"] == "skipped"
-    assert "t4" not in aug  # not errored on augmented side
+    assert outcomes["t2"] == "failed"
+    assert outcomes["t3"] == "skipped"
+    assert outcomes["t4"] == "error"
 
 
 def test_filled_datapoint_outcomes_raises_when_unfilled() -> None:
     dp = _partial()
     with pytest.raises(ValueError, match="not filled"):
-        FilledDatapointOutcomes().outcomes_for(dp, "base")
-
-
-def test_filled_datapoint_outcomes_rejects_unknown_side() -> None:
-    dp = _partial(
-        base_passed_tests=[], base_failed_tests=[],
-        augmented_passed_tests=[], augmented_failed_tests=[],
-        flipped_tests=[], non_flipped_tests=[],
-    )
-    with pytest.raises(ValueError, match="unknown side"):
-        FilledDatapointOutcomes().outcomes_for(dp, "weird")  # type: ignore[arg-type]
+        FilledDatapointOutcomes().outcomes_for(dp)
 
 
 def test_swebench_log_outcomes_uses_repo_parser() -> None:
@@ -90,7 +68,7 @@ def test_swebench_log_outcomes_uses_repo_parser() -> None:
     provider = SweBenchLogOutcomes(parser_map={"demo/demo": _fake_parser})
     dp = _partial()
 
-    outcomes = provider.outcomes_for(dp, "base", run_log=b"some test log lines\n")
+    outcomes = provider.outcomes_for(dp, run_log=b"some test log lines\n")
 
     assert outcomes == {"test_a": "PASSED", "test_b": "FAILED"}
     assert captured == ["some test log lines\n"]
@@ -99,10 +77,10 @@ def test_swebench_log_outcomes_uses_repo_parser() -> None:
 def test_swebench_log_outcomes_requires_run_log() -> None:
     provider = SweBenchLogOutcomes(parser_map={"demo/demo": lambda _: {}})
     with pytest.raises(ValueError, match="requires the container stdout"):
-        provider.outcomes_for(_partial(), "base", run_log=None)
+        provider.outcomes_for(_partial(), run_log=None)
 
 
 def test_swebench_log_outcomes_rejects_unknown_repo() -> None:
     provider = SweBenchLogOutcomes(parser_map={"other/repo": lambda _: {}})
     with pytest.raises(ValueError, match="no swebench log parser"):
-        provider.outcomes_for(_partial(repo="unknown/repo"), "base", run_log=b"")
+        provider.outcomes_for(_partial(repo="unknown/repo"), run_log=b"")

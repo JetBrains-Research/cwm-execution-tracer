@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from execution_tracer import cli as cli_mod
 from execution_tracer.cli import app
-from execution_tracer.runner.runner import SideResult, TraceResult
+from execution_tracer.runner.runner import TraceResult
 
 runner = CliRunner()
 
@@ -39,22 +39,16 @@ def test_trace_invokes_trace_one_for_each_row(
 
     called: list[str] = []
 
-    def _fake_trace_one(datapoint, *, tracer_spec, out_dir, timeout, sides, repo_dir):
+    def _fake_trace_one(datapoint, *, tracer_spec, out_dir, timeout, repo_dir):
         called.append(datapoint.instance_id)
         assert tracer_spec.name == "trace"
-        assert sides == ("base", "augmented")
         assert repo_dir == "/app"
         assert timeout == 1800
         return TraceResult(
             instance_id=datapoint.instance_id,
             tracer=tracer_spec.name,
-            sides={
-                "base": SideResult(
-                    side="base",
-                    run_result=RunResult(exit_code=0, stdout=b"", stderr=b""),
-                    trace_path=out_dir / datapoint.instance_id / "base" / "trace.json",
-                ),
-            },
+            run_result=RunResult(exit_code=0, stdout=b"", stderr=b""),
+            trace_path=out_dir / datapoint.instance_id / "trace.json",
         )
 
     monkeypatch.setattr(cli_mod, "trace_one", _fake_trace_one)
@@ -98,13 +92,8 @@ def test_trace_skips_invalid_rows_and_exits_nonzero(
         return TraceResult(
             instance_id=datapoint.instance_id,
             tracer="trace",
-            sides={
-                "base": SideResult(
-                    side="base",
-                    run_result=RunResult(exit_code=0, stdout=b"", stderr=b""),
-                    trace_path=Path("/dev/null"),
-                ),
-            },
+            run_result=RunResult(exit_code=0, stdout=b"", stderr=b""),
+            trace_path=Path("/dev/null"),
         )
 
     monkeypatch.setattr(cli_mod, "trace_one", _fake_trace_one)
@@ -116,7 +105,7 @@ def test_trace_skips_invalid_rows_and_exits_nonzero(
     assert result.exit_code == 1
 
 
-def test_trace_reports_side_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_trace_reports_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     in_path = tmp_path / "in.jsonl"
     _write_jsonl(in_path, [_VALID_PAYLOAD])
 
@@ -124,14 +113,9 @@ def test_trace_reports_side_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         return TraceResult(
             instance_id=datapoint.instance_id,
             tracer="trace",
-            sides={
-                "base": SideResult(
-                    side="base",
-                    run_result=RunResult(exit_code=-1, stdout=b"", stderr=b""),
-                    trace_path=None,
-                    error="DockerError",
-                ),
-            },
+            run_result=RunResult(exit_code=-1, stdout=b"", stderr=b""),
+            trace_path=None,
+            error="DockerError",
         )
 
     monkeypatch.setattr(cli_mod, "trace_one", _fake_trace_one)
@@ -145,7 +129,7 @@ def test_trace_reports_side_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 def test_build_samples_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`build-samples` orchestrates: locate trace → merge outcomes → fetch sources → build."""
+    """`build-samples` orchestrates: pair rows → locate trace → merge outcomes → fetch sources → build."""
     from execution_tracer import cli as cli_mod
     from execution_tracer import sources as sources_mod
     from execution_tracer.benchmark.samples import (
@@ -153,27 +137,37 @@ def test_build_samples_end_to_end(
         SampleContext,
     )
 
-    in_path = tmp_path / "filled.jsonl"
-    payload = dict(
+    base_row = dict(
         _VALID_PAYLOAD,
-        base_passed_tests=[],
-        base_failed_tests=["tests/t.py::test_a"],
-        augmented_passed_tests=["tests/t.py::test_a"],
-        augmented_failed_tests=[],
-        flipped_tests=["tests/t.py::test_a"],
-        non_flipped_tests=[],
+        instance_id="demo__demo-1",
+        patch=None,
+        passed_tests=[],
+        failed_tests=["tests/t.py::test_a"],
+        skipped_tests=[],
+        errored_tests=[],
+        discovery_errors=[],
     )
-    _write_jsonl(in_path, [payload])
+    aug_row = dict(
+        _VALID_PAYLOAD,
+        instance_id="demo__demo-1__ruff",
+        passed_tests=["tests/t.py::test_a"],
+        failed_tests=[],
+        skipped_tests=[],
+        errored_tests=[],
+        discovery_errors=[],
+    )
+    in_path = tmp_path / "filled.jsonl"
+    _write_jsonl(in_path, [base_row, aug_row])
 
     traces_dir = tmp_path / "traces"
-    for side in ("base", "augmented"):
-        side_dir = traces_dir / payload["instance_id"] / side
-        side_dir.mkdir(parents=True)
-        (side_dir / "trace_output.json").write_text(
+    for instance_id in (base_row["instance_id"], aug_row["instance_id"]):
+        instance_dir = traces_dir / instance_id
+        instance_dir.mkdir(parents=True)
+        (instance_dir / "trace_output.json").write_text(
             json.dumps(
                 {
                     "tracer_version": "0.4.0",
-                    "instance_id": payload["instance_id"],
+                    "instance_id": instance_id,
                     "tests": {
                         "tests/t.py::test_a": {
                             "functions": [{"file": "src/x.py", "lineno": 1}],
@@ -184,10 +178,10 @@ def test_build_samples_end_to_end(
         )
 
     # No actual docker; stub out fetch_sources entirely.
-    fetch_calls: list[tuple[str, str]] = []
+    fetch_calls: list[str] = []
 
-    def _fake_fetch(dp, side, paths, *, repo_dir, timeout):
-        fetch_calls.append((dp.instance_id, side))
+    def _fake_fetch(dp, paths, *, repo_dir, timeout):
+        fetch_calls.append(dp.instance_id)
         assert "src/x.py" in set(paths)
         return {"src/x.py": "def f(): return 1\n"}
 
@@ -231,21 +225,20 @@ def test_build_samples_end_to_end(
             "--traces", str(traces_dir),
             "--out-dir", str(out_dir),
             "--outcomes", "datapoint",
-            "--sides", "base,augmented",
         ],
     )
     assert result.exit_code == 0, result.output
-    assert {(c[1]) for c in fetch_calls} == {"base", "augmented"}
+    assert set(fetch_calls) == {base_row["instance_id"], aug_row["instance_id"]}
     manifest = json.loads((out_dir / "manifest.json").read_text())
     assert manifest["total_samples"] == 2
-    assert manifest["instances_ok"] == 1
-    # Outcome merging happened: the trace JSON now carries an "outcome" key.
+    assert manifest["instances_ok"] == 2
+    # Outcome merging happened: each trace JSON now carries the state's own outcome.
     base_trace = json.loads(
-        (traces_dir / payload["instance_id"] / "base" / "trace_output.json").read_text()
+        (traces_dir / base_row["instance_id"] / "trace_output.json").read_text()
     )
     assert base_trace["tests"]["tests/t.py::test_a"]["outcome"] == "failed"
     aug_trace = json.loads(
-        (traces_dir / payload["instance_id"] / "augmented" / "trace_output.json").read_text()
+        (traces_dir / aug_row["instance_id"] / "trace_output.json").read_text()
     )
     assert aug_trace["tests"]["tests/t.py::test_a"]["outcome"] == "passed"
 
@@ -271,17 +264,17 @@ def test_adapt_swebench_writes_jsonl(tmp_path: Path, monkeypatch: pytest.MonkeyP
     import sys
     import types
 
-    from cwm_benchmarks.schema import Datapoint
+    from cwm_benchmarks.schema import StateDatapoint
 
     fake_module = types.ModuleType("execution_tracer.adapters.swebench")
 
     def _fake_adapt(dataset_name, *, split, instance_ids, namespace="swebench"):
         assert dataset_name == "stub/dataset"
         assert split == "test"
-        assert instance_ids == ["a", "b"]
+        assert instance_ids == ["demo__a", "demo__b"]
         assert namespace == "swebench"
         for iid in instance_ids:
-            yield Datapoint.model_validate({**_VALID_PAYLOAD, "instance_id": iid})
+            yield StateDatapoint.model_validate({**_VALID_PAYLOAD, "instance_id": iid})
 
     fake_module.adapt_swebench_dataset = _fake_adapt
     monkeypatch.setitem(sys.modules, "execution_tracer.adapters.swebench", fake_module)
@@ -296,11 +289,11 @@ def test_adapt_swebench_writes_jsonl(tmp_path: Path, monkeypatch: pytest.MonkeyP
             "--split",
             "test",
             "--instance-ids",
-            "a,b",
+            "demo__a,demo__b",
             "--out",
             str(out_path),
         ],
     )
     assert result.exit_code == 0, result.output
     lines = [json.loads(ln) for ln in out_path.read_text().splitlines() if ln]
-    assert [r["instance_id"] for r in lines] == ["a", "b"]
+    assert [r["instance_id"] for r in lines] == ["demo__a", "demo__b"]

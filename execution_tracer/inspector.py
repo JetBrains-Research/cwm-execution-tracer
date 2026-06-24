@@ -2,11 +2,11 @@
 
 Reads a traces directory laid out as::
 
-    <traces_dir>/<instance>/<side>/trace_output.json
+    <traces_dir>/<instance>/trace_output.json
 
-(e.g. ``traces/astropy__astropy-12907/base/trace_output.json``) and renders a
-single HTML file that embeds every trace and lets you browse each instance,
-side, and individual test interactively in the browser.
+(e.g. ``traces/astropy__astropy-12907/trace_output.json``) and renders a
+single HTML file that embeds every trace and lets you browse each instance
+and individual test interactively in the browser.
 
 Exposed via the ``cwm-execution-tracer inspect`` CLI command.
 """
@@ -20,26 +20,22 @@ TRACE_FILENAME = "trace_output.json"
 
 
 def collect_traces(traces_dir: Path) -> dict:
-    """Walk ``traces_dir`` and build ``{instance: {side: trace_data}}``.
+    """Walk ``traces_dir`` and build ``{instance: trace_data}``.
 
-    A side is any subdirectory of an instance that contains a
+    An instance is any subdirectory of ``traces_dir`` that contains a
     ``trace_output.json`` file. Unreadable files are skipped with a warning
     recorded under a ``_warnings`` key on the returned dict.
     """
     report: dict[str, dict] = {}
     warnings: list[str] = []
     for instance_dir in sorted(p for p in traces_dir.iterdir() if p.is_dir()):
-        sides: dict[str, dict] = {}
-        for side_dir in sorted(p for p in instance_dir.iterdir() if p.is_dir()):
-            trace_file = side_dir / TRACE_FILENAME
-            if not trace_file.is_file():
-                continue
-            try:
-                sides[side_dir.name] = json.loads(trace_file.read_text())
-            except (OSError, json.JSONDecodeError) as exc:
-                warnings.append(f"skipping {trace_file}: {exc}")
-        if sides:
-            report[instance_dir.name] = sides
+        trace_file = instance_dir / TRACE_FILENAME
+        if not trace_file.is_file():
+            continue
+        try:
+            report[instance_dir.name] = json.loads(trace_file.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            warnings.append(f"skipping {trace_file}: {exc}")
     if warnings:
         report["_warnings"] = warnings  # type: ignore[assignment]
     return report
@@ -56,18 +52,17 @@ def build_html(report: dict) -> str:
     return HTML_TEMPLATE.replace("/*__DATA__*/", data_json)
 
 
-def write_report(traces_dir: Path, output: Path) -> tuple[int, int, int, list[str]]:
+def write_report(traces_dir: Path, output: Path) -> tuple[int, int, list[str]]:
     """Collect traces under ``traces_dir`` and write an HTML report to ``output``.
 
-    Returns ``(n_instances, n_sides, n_tests, warnings)``.
+    Returns ``(n_instances, n_tests, warnings)``.
     """
     report = collect_traces(traces_dir)
     warnings = report.pop("_warnings", [])  # type: ignore[arg-type]
     output.write_text(build_html(report))
     n_inst = len(report)
-    n_sides = sum(len(v) for v in report.values())
-    n_tests = sum(len(t.get("tests", {})) for v in report.values() for t in v.values())
-    return n_inst, n_sides, n_tests, warnings
+    n_tests = sum(len(t.get("tests", {})) for t in report.values())
+    return n_inst, n_tests, warnings
 
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -102,14 +97,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     width: 100%; padding: 6px 8px; background: var(--panel2); color: var(--fg);
     border: 1px solid var(--border); border-radius: 6px; font-size: 12px;
   }
-  .instance > .row, .variant > .row, .test {
+  .instance > .row, .test {
     padding: 5px 10px; cursor: pointer; display: flex; gap: 6px;
     align-items: center; user-select: none; white-space: nowrap;
   }
   .instance > .row { font-weight: 600; }
-  .instance > .row:hover, .variant > .row:hover, .test:hover { background: var(--panel2); }
-  .variant > .row { padding-left: 22px; color: var(--accent2); }
-  .test { padding-left: 38px; font-size: 12px; }
+  .instance > .row:hover, .test:hover { background: var(--panel2); }
+  .test { padding-left: 22px; font-size: 12px; }
   .test.active { background: #2a2a40; border-left: 2px solid var(--accent); }
   .test .name { overflow: hidden; text-overflow: ellipsis; }
   .caret { width: 10px; display: inline-block; color: var(--muted); transition: transform .1s; }
@@ -211,39 +205,25 @@ function badge(outcome) {
 }
 
 function buildTree() {
-  for (const [inst, sides] of Object.entries(DATA)) {
+  for (const [inst, data] of Object.entries(DATA)) {
     const instBox = el("div", { class: "instance" });
-    const totalTests = Object.values(sides).reduce((n, v) => n + Object.keys(v.tests || {}).length, 0);
+    const tests = data.tests || {};
     const instRow = el("div", { class: "row" },
       el("span", { class: "caret", text: "▾" }),
       el("span", { text: inst }),
-      el("span", { class: "count", text: totalTests + " tests" }));
+      el("span", { class: "count", text: Object.keys(tests).length + " tests" }));
     instRow.onclick = () => instBox.classList.toggle("collapsed");
     instBox.append(instRow);
 
     const instKids = el("div", { class: "children" });
-    for (const [side, data] of Object.entries(sides)) {
-      const varBox = el("div", { class: "variant" });
-      const tests = data.tests || {};
-      const varRow = el("div", { class: "row" },
-        el("span", { class: "caret", text: "▾" }),
-        el("span", { text: side }),
-        el("span", { class: "count", text: Object.keys(tests).length + "" }));
-      varRow.onclick = () => varBox.classList.toggle("collapsed");
-      varBox.append(varRow);
-
-      const varKids = el("div", { class: "children" });
-      for (const [nodeid, test] of Object.entries(tests)) {
-        const shortName = nodeid.split("::").slice(1).join("::") || nodeid;
-        const testEl = el("div", { class: "test" },
-          badge(test.outcome),
-          el("span", { class: "name", text: shortName, title: nodeid }));
-        testEl.dataset.search = (inst + " " + side + " " + nodeid).toLowerCase();
-        testEl.onclick = () => selectTest(testEl, inst, side, data, nodeid, test);
-        varKids.append(testEl);
-      }
-      varBox.append(varKids);
-      instKids.append(varBox);
+    for (const [nodeid, test] of Object.entries(tests)) {
+      const shortName = nodeid.split("::").slice(1).join("::") || nodeid;
+      const testEl = el("div", { class: "test" },
+        badge(test.outcome),
+        el("span", { class: "name", text: shortName, title: nodeid }));
+      testEl.dataset.search = (inst + " " + nodeid).toLowerCase();
+      testEl.onclick = () => selectTest(testEl, inst, data, nodeid, test);
+      instKids.append(testEl);
     }
     instBox.append(instKids);
     tree.append(instBox);
@@ -265,13 +245,13 @@ function card(k, v) {
   return el("div", { class: "card" }, el("div", { class: "k", text: k }), el("div", { class: "v", text: v }));
 }
 
-function selectTest(node, inst, side, data, nodeid, test) {
+function selectTest(node, inst, data, nodeid, test) {
   if (activeEl) activeEl.classList.remove("active");
   activeEl = node; node.classList.add("active");
 
   main.innerHTML = "";
   main.append(el("div", { class: "breadcrumb", id: "breadcrumb" },
-    document.createTextNode(`${inst}  ›  ${side}`)));
+    document.createTextNode(`${inst}`)));
   main.append(el("h2", {}, badge(test.outcome), document.createTextNode(" " + nodeid)));
 
   main.append(el("div", { class: "meta-line" },

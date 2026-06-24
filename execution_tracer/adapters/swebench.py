@@ -1,9 +1,21 @@
-"""SWE-bench Verified → cwm-benchmarks Datapoint adapter.
+"""SWE-bench Verified → cwm-benchmarks single-state Datapoint adapter.
 
-A one-shot conversion: feed a Verified row in, get a `Datapoint` out.
-The output JSONL is a first-class cwm-benchmarks artifact — the rest of
-the tracer (runner, CLI, outcome providers) treats SWE-bench-origin and
-hand-written rows identically.
+A one-shot conversion: feed a Verified row in, get the *pair* of
+`StateDatapoint`s out — a `base` side (tests present, fix absent) and an
+`augmented` side (tests + fix). The output JSONL is a first-class
+cwm-benchmarks artifact — the rest of the tracer (runner, CLI, outcome
+providers) treats SWE-bench-origin and hand-written rows identically.
+
+Single-state caveat (the test_patch gap): cwm-benchmarks' single-state
+schema has no `test_patch` field, and its convention is that a `base`
+state carries no patch. SWE-bench, however, needs the *test* patch on
+both sides so the FAIL_TO_PASS tests exist to fail on the base side and
+pass on the augmented side. We therefore deviate deliberately: the base
+row carries `test_patch` as its `patch` (and keeps a 2-segment, no-
+augmentation instance_id so `side_of` still classifies it as `base`),
+while the augmented row carries `test_patch` + the gold patch. This is a
+pragmatic mapping that keeps fail→pass observable; confirm with the
+project owner before relying on SWE-bench-derived samples.
 
 `swebench` is imported lazily so this module can be referenced from
 modules loaded without the `[swebench]` extra; calling any function
@@ -14,7 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 
-from cwm_benchmarks.schema import Datapoint
+from cwm_benchmarks.schema import StateDatapoint
 
 _SWEBENCH_INSTALL_HINT = (
     "swebench is required for SWE-bench adapter use. "
@@ -63,25 +75,44 @@ def _instance_image_ref(spec) -> str:
     raise AttributeError("TestSpec has no instance_image_key / instance_image_tag")
 
 
-def adapt_swebench_row(row: dict, *, namespace: str | None = "swebench") -> Datapoint:
-    """Convert one SWE-bench Verified dataset row into a `Datapoint`.
+def _concat_patches(*patches: str | None) -> str | None:
+    """Concatenate unified diffs into one `git apply`-able blob.
 
-    The row's `repo`, `base_commit`, `patch`, `test_patch`, and
-    `instance_id` are carried through verbatim. `container` is the
-    canonical swebench eval image ref. `command` is the body between
-    swebench's Start/End Test Output markers — `cd /testbed` is
-    *prepended* (the markers' line is inside the script that already
-    `cd`s) so cwm-benchmarks' patch-application + run contract works
-    unchanged.
+    Empty/None patches are dropped; each kept patch is newline-terminated
+    so the diffs don't run together. Returns `None` when nothing is left.
+    """
+    parts = [p for p in patches if p]
+    if not parts:
+        return None
+    return "".join(p if p.endswith("\n") else p + "\n" for p in parts)
 
-    `namespace` controls the image form: with `"swebench"` (default)
-    you get the Docker Hub-published ref
-    (`swebench/sweb.eval.x86_64.<inst_with_1776>:latest`); pass `None`
-    for the local-build form (`sweb.eval.x86_64.<inst>:latest`).
 
-    The outcome list fields are left as `None`; outcomes for swebench
-    rows are produced post-run by `outcomes.from_swebench_log` rather
-    than baked into the row.
+def adapt_swebench_row(
+    row: dict, *, namespace: str | None = "swebench"
+) -> tuple[StateDatapoint, StateDatapoint]:
+    """Convert one SWE-bench Verified row into a (base, augmented) state pair.
+
+    Both states share `repo`, `base_commit`, `container`, and `command`.
+    `container` is the canonical swebench eval image ref; `command` is the
+    body between swebench's Start/End Test Output markers, prefixed with the
+    conda activation the eval script assumes.
+
+    The pair is linked by `base_instance_id`:
+
+      * base — instance_id `<swebench_id>`, `patch` = the row's `test_patch`
+        (tests present, fix absent → FAIL_TO_PASS tests fail).
+      * augmented — instance_id `<swebench_id>__gold`, `patch` = test_patch +
+        gold patch (tests + fix → those tests pass).
+
+    See the module docstring for why the base side intentionally carries a
+    patch despite the single-state "base = no patch" convention.
+
+    `namespace` controls the image form: with `"swebench"` (default) you get
+    the Docker Hub-published ref (`swebench/sweb.eval.x86_64.<inst>:latest`);
+    pass `None` for the local-build form (`sweb.eval.x86_64.<inst>:latest`).
+
+    Outcome list fields are left as `None`; outcomes for swebench rows are
+    produced post-run by `outcomes.from_swebench_log` rather than baked in.
     """
     const, make_test_spec = _import_swebench()
     spec = make_test_spec(row, namespace=namespace)
@@ -100,15 +131,29 @@ def adapt_swebench_row(row: dict, *, namespace: str | None = "swebench") -> Data
         "cd /testbed && " + test_command
     )
 
-    return Datapoint(
-        instance_id=row["instance_id"],
-        repo=row["repo"],
-        base_commit=row["base_commit"],
-        patch=row["patch"],
-        test_patch=row.get("test_patch") or None,
-        container=_instance_image_ref(spec),
+    instance_id = row["instance_id"]
+    repo = row["repo"]
+    base_commit = row["base_commit"]
+    container = _instance_image_ref(spec)
+    test_patch = row.get("test_patch") or None
+
+    base = StateDatapoint(
+        instance_id=instance_id,
+        repo=repo,
+        base_commit=base_commit,
+        patch=test_patch,
+        container=container,
         command=command,
     )
+    augmented = StateDatapoint(
+        instance_id=f"{instance_id}__gold",
+        repo=repo,
+        base_commit=base_commit,
+        patch=_concat_patches(test_patch, row["patch"]),
+        container=container,
+        command=command,
+    )
+    return base, augmented
 
 
 def adapt_swebench_dataset(
@@ -117,12 +162,12 @@ def adapt_swebench_dataset(
     split: str = "test",
     instance_ids: Iterable[str] | None = None,
     namespace: str | None = "swebench",
-) -> Iterator[Datapoint]:
-    """Stream `Datapoint`s out of a Hugging Face SWE-bench split.
+) -> Iterator[StateDatapoint]:
+    """Stream `StateDatapoint`s out of a Hugging Face SWE-bench split.
 
-    `instance_ids` (optional) filters the stream; iteration order
-    matches the dataset's natural order. Each `Datapoint` is yielded
-    eagerly — the caller writes them line-by-line into a JSONL.
+    `instance_ids` (optional) filters the stream; iteration order matches
+    the dataset's natural order. Each row yields its base then augmented
+    state — the caller writes them line-by-line into a JSONL.
     """
     try:
         from datasets import load_dataset
@@ -134,4 +179,6 @@ def adapt_swebench_dataset(
     for row in ds:
         if wanted is not None and row["instance_id"] not in wanted:
             continue
-        yield adapt_swebench_row(dict(row), namespace=namespace)
+        base, augmented = adapt_swebench_row(dict(row), namespace=namespace)
+        yield base
+        yield augmented

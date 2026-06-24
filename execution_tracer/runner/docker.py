@@ -20,7 +20,6 @@ def run_with_tracer(
     script: str,
     host_results: Path,
     patch_path: Path | None,
-    test_patch_path: Path | None,
     bundle_dir: Path,
     trace_output_dir: Path,
     timeout: int,
@@ -35,7 +34,6 @@ def run_with_tracer(
         script=script,
         host_results=host_results,
         patch_path=patch_path,
-        test_patch_path=test_patch_path,
         timeout=timeout,
         extra_mounts=[
             (bundle_dir, CONTAINER_BUNDLE_DIR, True),

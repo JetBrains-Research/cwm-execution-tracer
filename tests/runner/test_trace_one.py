@@ -1,8 +1,8 @@
 """trace_one with the docker call stubbed out.
 
 The stub writes a fake trace JSON into the bind-mounted output dir to
-simulate a successful tracer run; this exercises bundle staging,
-trace-artifact collection, and the per-side fan-out.
+simulate a successful tracer run; this exercises bundle staging and
+trace-artifact collection for a single state.
 """
 
 from __future__ import annotations
@@ -10,32 +10,32 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from cwm_benchmarks.docker_runner import RunResult
-from cwm_benchmarks.schema import Datapoint
+from cwm_benchmarks.schema import StateDatapoint
 from pytest import MonkeyPatch
 
 from execution_tracer.runner import runner as runner_mod
 from execution_tracer.runner import trace_one
 from execution_tracer.runner.spec import TRACE
 
+_PATCH = "diff --git a/src/foo.py b/src/foo.py\n--- a/src/foo.py\n+++ b/src/foo.py\n@@\n-x\n+y\n"
 
-def _make_datapoint() -> Datapoint:
-    return Datapoint.model_validate(
+
+def _make_datapoint(*, instance_id: str = "demo__abcd", patch: str | None = None) -> StateDatapoint:
+    return StateDatapoint.model_validate(
         {
-            "instance_id": "demo__abcd",
+            "instance_id": instance_id,
             "repo": "demo/demo",
             "base_commit": "0" * 40,
-            "patch": "diff --git a/src/foo.py b/src/foo.py\n--- a/src/foo.py\n+++ b/src/foo.py\n@@\n-x\n+y\n",
-            "test_patch": None,
+            "patch": patch,
             "container": "demo:latest",
             "command": "/app/.venv/bin/pytest -q",
         }
     )
 
 
-def _stub_run_with_tracer(
-    *, payload: dict | None = None
-):
+def _stub_run_with_tracer(*, payload: dict | None = None):
     """Return a stand-in for `run_with_tracer` that drops a fake trace JSON."""
 
     def _stub(**kwargs):
@@ -47,33 +47,31 @@ def _stub_run_with_tracer(
     return _stub
 
 
-def test_trace_one_collects_artifacts_for_both_sides(
-    tmp_path: Path, monkeypatch: MonkeyPatch
+@pytest.mark.parametrize(
+    "instance_id, patch",
+    [
+        ("demo__abcd", None),
+        ("demo__abcd__ruff", _PATCH),
+    ],
+)
+def test_trace_one_collects_artifact_under_instance_dir(
+    tmp_path: Path, monkeypatch: MonkeyPatch, instance_id: str, patch: str | None
 ) -> None:
     monkeypatch.setattr(
         runner_mod, "run_with_tracer", _stub_run_with_tracer(payload={"tests": {}})
     )
-    dp = _make_datapoint()
+    dp = _make_datapoint(instance_id=instance_id, patch=patch)
     out_dir = tmp_path / "traces"
 
-    result = trace_one(
-        dp,
-        tracer_spec=TRACE,
-        out_dir=out_dir,
-        timeout=10,
-    )
+    result = trace_one(dp, tracer_spec=TRACE, out_dir=out_dir, timeout=10)
 
     assert result.ok
-    base = result.sides["base"].trace_path
-    aug = result.sides["augmented"].trace_path
-    assert base is not None and base.exists()
-    assert aug is not None and aug.exists()
-    assert base.parent == out_dir / "demo__abcd" / "base"
-    assert aug.parent == out_dir / "demo__abcd" / "augmented"
-    assert json.loads(base.read_text()) == {"tests": {}}
+    assert result.trace_path is not None and result.trace_path.exists()
+    assert result.trace_path.parent == out_dir / instance_id
+    assert json.loads(result.trace_path.read_text()) == {"tests": {}}
 
 
-def test_trace_one_marks_side_with_no_output(
+def test_trace_one_marks_missing_output(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     # payload=None -> stub writes nothing -> trace collection sees no file
@@ -88,7 +86,7 @@ def test_trace_one_marks_side_with_no_output(
     )
 
     assert not result.ok
-    assert result.sides["base"].error == "no_trace_output"
+    assert result.error == "no_trace_output"
 
 
 def test_trace_one_forwards_repo_dir_into_script(
@@ -110,7 +108,6 @@ def test_trace_one_forwards_repo_dir_into_script(
         out_dir=tmp_path / "traces",
         timeout=10,
         repo_dir="/testbed",
-        sides=("base",),
     )
 
     [script] = seen_scripts
@@ -139,7 +136,6 @@ def test_trace_one_stages_bootstrap_and_tracer_into_bundle(
         tracer_spec=TRACE,
         out_dir=tmp_path / "traces",
         timeout=10,
-        sides=("base",),
     )
 
     assert seen["names"] == ["cwm_tracer_plugin.py", "sitecustomize.py", "tracer.py"]
