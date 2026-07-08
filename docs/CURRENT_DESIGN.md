@@ -1,11 +1,8 @@
-# cwm-execution-tracer — current design
+# cwm-execution-tracer — design
 
-This document describes what `cwm-execution-tracer` (a.k.a. `swebench-tracing`) is
-today, before any refactor for integration with
-[`cwm-benchmarks`](../ext-cwm-benchmarks/README.md). It is meant as the
-"before" picture: structure, contracts, data shapes, and the assumptions the
-code currently makes. The companion refactor proposal will live in a separate
-doc and will reference this one.
+This document describes the structure, contracts, data shapes, and assumptions
+of `cwm-execution-tracer` (a.k.a. `swebench-tracing`): the SWE-bench Verified
+tracing + benchmark pipeline that produces the dl4c artifacts.
 
 The repository has two responsibilities that are tightly coupled today:
 
@@ -534,8 +531,7 @@ data/
 
 - `cwm-benchmarks-dl4c-environments` — ~217 rows, one per
   `(instance_id, side)`. The "environment" row carries instance metadata,
-  the eval-script-derived pytest command, FAIL_TO_PASS, etc. This is the
-  precursor to what `cwm-benchmarks` itself stores.
+  the eval-script-derived pytest command, FAIL_TO_PASS, etc.
 - `cwm-benchmarks-dl4c-benchmark` — 435 rows, one per BenchmarkSample
   (prompts + GT).
 - `cwm-benchmarks-dl4c-traces` — 435 rows, one per BenchmarkSample,
@@ -545,8 +541,8 @@ data/
 
 ## 7. What "the protocol" looks like today
 
-Worth spelling this out before refactoring, because what is currently a set
-of implicit conventions has to become an explicit contract:
+Worth spelling out, because these are largely implicit conventions rather
+than an explicit contract:
 
 ### 7.1 How an environment is prepared (today)
 
@@ -617,43 +613,9 @@ self-contained tracer-source-file + harness-script pair.
 
 ---
 
-## 8. Where this lines up with `ext-cwm-benchmarks`
+## 8. Implicit assumptions / sharp edges to be aware of
 
-`cwm-benchmarks` (see `ext-cwm-benchmarks/README.md` and
-`ext-cwm-benchmarks/docs/PIPELINE.md`) takes a different approach: it
-treats each benchmark row as a `Datapoint`
-(`ext-cwm-benchmarks/src/cwm_benchmarks/schema.py`) with an *opaque*
-container image, a `command` that produces parser-readable output in
-`/results/`, and a `parser` keyed on `instance_id`. The image is the
-contract; what's inside it is the user's problem.
-
-Concretely, the alignment looks like this:
-
-| Concept | cwm-execution-tracer (today) | cwm-benchmarks |
-|---|---|---|
-| Instance identity | `instance_id` from SWE-bench Verified row | `instance_id` from a manually-written partial JSONL row |
-| Repo state | `base_commit` + gold `patch` + optional `test_patch`, all from the dataset row | identical: `base_commit` + `patch` + optional `test_patch` |
-| Container | swebench-built `swebench/sweb.eval.x86_64.<inst>:latest`, opaque inputs | arbitrary image declared by the row's `container:` field |
-| What runs | swebench-generated eval shell script (apply `test_patch` → run tests → revert), patched by us to set tracer env vars | the row's `command:` string, run by `docker run --rm` |
-| What the container produces | tracer-written JSON file in `/testbed/<tool>_output.json[.gz]` | runner output (e.g. JUnit XML) under `/results/` |
-| How outputs are interpreted | hard-coded JSON loader in `harness/run_<X>.py` + swebench's grading on test logs | `parsers/<id>.py` returns `list[TestResult]` |
-| What "filling a row" means | producing a trace JSON + repo snapshot per instance per pass | producing `base_*` / `augmented_*` / `flipped_tests` / `non_flipped_tests` lists |
-
-The two systems already agree on: instance identity, the base-commit +
-patch + (optional) test_patch triple, and the idea of "the container is
-the thing that runs". They disagree on: who controls the container
-contents (swebench vs the row author), how the container produces output,
-and what counts as a "result row" (trace JSON vs filled JSONL row).
-
-That delta is what the refactor will need to bridge — but the design of
-the bridge is deliberately out of scope for this doc.
-
----
-
-## 9. Implicit assumptions / sharp edges to be aware of
-
-These are not bugs, but they shape what a refactor will and won't be able
-to keep:
+These are not bugs, but they shape what the pipeline can and cannot do:
 
 - **The tracer is shipped as a single Python file, copied verbatim into
   the container.** Adding a `pip install` step (let alone an editable
@@ -678,8 +640,7 @@ to keep:
 - **The repo snapshot is taken from inside the container after the eval
   script ran**, which means SWE-bench's `git checkout <base_commit>
   <files>` revert of `test_patch` has happened. We work around this by
-  re-applying `test_patch` on the snapshot dir after extraction — the
-  refactor will need to keep this property (or solve it more cleanly).
+  re-applying `test_patch` on the snapshot dir after extraction.
 - **Session-mode tracing for non-pytest runners is fragile.** Django and
   sympy needed a custom wrapper + test-boundary-detection patch
   (`SWEBENCH_TRACE_SESSION_TEST_DETECT=1`) so a single session can be
@@ -700,9 +661,9 @@ to keep:
 
 ---
 
-## 10. Summary of what we want to preserve through the refactor
+## 9. Design invariants to preserve
 
-(Listed here for the next design pass; not committing to a design yet.)
+The properties the pipeline relies on and that changes should keep intact:
 
 - The four tracing strategies as **single-file, dependency-free Python
   modules**.
@@ -716,9 +677,4 @@ to keep:
   against.
 - A clear separation between **tracer source** (what runs inside the
   container), **environment** (the container image + how it runs tests),
-  and **storage** (where results land on the host) — currently muddled
-  inside `harness/run_<X>.py`.
-
-The companion refactor doc will lay out how to express each of those as
-an explicit contract that is compatible with the `cwm-benchmarks`
-`Datapoint` + parser registry model.
+  and **storage** (where results land on the host).
