@@ -1,33 +1,61 @@
-"""Reproduce the dl4c trace set (the 435 rows in ``cwm-benchmarks-dl4c-traces``).
+"""Reproduce the dl4c trace set with FOUR complementary tracers.
 
-This is a single, turn-key entry point that:
+A single heavy line-level + memory tracer inflates wall time and per-method
+timing by ~10-100x (settrace/sys.monitoring + tracemalloc overhead), so using it
+as the source of truth for *every* signal is wrong. Each runtime property is
+best measured by the lightest tracer that can capture it. This entry point mines
+all four, each into its own subdirectory under ``--out_dir``:
 
-  1. Loads ``JetBrains-Research/cwm-benchmarks-dl4c-environments`` to recover the
-     exact set of SWE-bench instances that underlie the 435 benchmark samples.
-  2. Re-mines traces for those instances with the *same* settings the paper used
-     (``trace_level=line``, ``memory_tracking=both``, dual-sided pre+post,
-     gold patch), into a *separate* output directory so the published
-     ``data/dl4c/traces`` is never mutated.
-  3. Extracts a reproduced 435-row trace table (one row per benchmark sample),
-     reusing the exact per-sample extraction logic that built the published
-     dataset (:mod:`execution_tracer.scripts.build_hf_datasets`).
-  4. Compares the reproduced table against the published ``-traces`` dataset and
-     writes a comparison report for analysis.
+  * ``walltime`` — clean test-level wall time, no tracer overhead
+                   (:mod:`execution_tracer.scripts.run_batch_walltime`)
+  * ``cprofile`` — method-level time via cProfile
+                   (:mod:`execution_tracer.scripts.run_batch_cprofile`)
+  * ``memprof``  — function-level peak memory via tracemalloc
+                   (:mod:`execution_tracer.scripts.run_batch_memprof`)
+  * ``heavy``    — line-level + memory, the reference run used for hot-line
+                   ranking (:mod:`execution_tracer.scripts.run_batch_traced`)
+
+Then, for the heavy run only, it:
+
+  * Extracts a reproduced 435-row trace table (one row per benchmark sample),
+    reusing the exact per-sample extraction that built the published dataset
+    (:mod:`execution_tracer.scripts.build_hf_datasets`).
+  * Compares that table against the published ``-traces`` dataset.
+
+Every tracer is **idempotent / resumable**: each skips instances it has already
+produced output for, so re-running never repeats finished work. In particular,
+the heavy tracer skips any instance that already has ``trace_output.*`` +
+``repo_snapshot/`` under ``<out_dir>/traces`` — so if you have already run it,
+running this script again will NOT re-mine it. To skip the heavy pass entirely,
+pass ``--tracers walltime cprofile memprof``.
 
 The heavy lifting (image pull, container run, tracer injection, snapshot,
-grading, resume) is delegated to the already-tested
-:mod:`execution_tracer.scripts.run_batch_traced`. Step 2 needs Docker; steps
-1/3/4 do not.
+grading, resume) is delegated to the already-tested batch scripts. Mining needs
+Docker; extraction/comparison does not.
 
 Usage
 -----
-    # Full reproduction (needs Docker):
-    uv run python reproduction/reproduce_traces.py
+    # All four tracers (heavy resumes / is skipped if already mined):
+    uv run python reproduction/reproduce_traces.py --out_dir data/reproduction_server
 
-    # Just re-extract + compare against traces already mined earlier:
+    # Only the three light tracers (never touches the heavy pass):
+    uv run python reproduction/reproduce_traces.py \
+        --out_dir data/reproduction_server --tracers walltime cprofile memprof
+
+    # Parallelize mining across 4 processes (disjoint, resume-safe shards),
+    # then build the heavy table + comparison once:
+    for i in 0 1 2 3; do
+        uv run python reproduction/reproduce_traces.py \
+            --out_dir data/reproduction_server --tracers walltime cprofile memprof \
+            --shard $i/4 &
+    done; wait
+    uv run python reproduction/reproduce_traces.py \
+        --out_dir data/reproduction_server --skip_trace
+
+    # Just re-extract + compare the heavy table (no Docker):
     uv run python reproduction/reproduce_traces.py --skip_trace
 
-    # Smoke test one instance end-to-end:
+    # Smoke test one instance across all tracers:
     uv run python reproduction/reproduce_traces.py --max_instances 1
 
 Note on tolerances
@@ -60,7 +88,12 @@ from execution_tracer.scripts.build_hf_datasets import (
     _get_test_data,
     _load_json,
 )
-from execution_tracer.scripts import run_batch_traced
+from execution_tracer.scripts import (
+    run_batch_traced,
+    run_batch_walltime,
+    run_batch_cprofile,
+    run_batch_memprof,
+)
 
 
 HUB_ORG = "JetBrains-Research"
@@ -77,6 +110,18 @@ _GLOBAL_META_KEYS = (
 def _print(*a, **k):
     k.setdefault("flush", True)
     print(*a, **k)
+
+
+def _parse_shard(spec: str) -> tuple[int, int]:
+    """Parse an 'I/N' shard spec into (i, n) with 0 <= i < n."""
+    try:
+        i_str, n_str = spec.split("/", 1)
+        i, n = int(i_str), int(n_str)
+    except (ValueError, AttributeError):
+        raise SystemExit(f"--shard must look like 'I/N' (got {spec!r})")
+    if n < 1 or not (0 <= i < n):
+        raise SystemExit(f"--shard I/N needs 0 <= I < N and N >= 1 (got {spec!r})")
+    return i, n
 
 
 # ---------------------------------------------------------------------------
@@ -111,41 +156,115 @@ def load_benchmark_index() -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Step 2 — re-mine traces (delegated to run_batch_traced)
+# Step 2 — re-mine traces with four tracers (delegated to the batch scripts)
 # ---------------------------------------------------------------------------
 
-def mine_traces(
-    trace_output_dir: Path,
-    instance_ids: list[str],
-    max_workers: int,
-    timeout: int,
-) -> None:
-    """Drive run_batch_traced.main for exactly `instance_ids` with paper settings.
+# Ordered lightest → heaviest. Each name maps to (subdir under out_dir, one-line
+# description). The heavy pass keeps the "traces" subdir so its layout matches
+# the published data/dl4c/traces and the downstream extraction (steps 3/4).
+TRACERS: dict[str, tuple[str, str]] = {
+    "walltime": ("walltime", "clean test-level wall time (no tracer overhead)"),
+    "cprofile": ("cprofile", "cProfile method-level time"),
+    "memprof":  ("memprof",  "function-level peak memory (tracemalloc)"),
+    "heavy":    ("traces",   "line-level + memory (the heavy reference run)"),
+}
+TRACER_NAMES = list(TRACERS)
 
-    run_batch_traced.main() is argparse-driven, so we build argv and invoke it.
-    It is idempotent: instances already carrying trace_output + repo_snapshot
-    are skipped, so re-running resumes cleanly.
+
+def _invoke(module, argv: list[str]) -> None:
+    """Run a batch script's argparse ``main()`` with a synthesized argv.
+
+    The batch scripts are argparse-driven, so we swap sys.argv the same way the
+    rest of this file drives sub-tools. Each script is idempotent — it skips
+    instances whose output already exists — so this resumes cleanly.
     """
-    argv = [
-        "run_batch_traced",
-        "--mode", "all",
-        "--dataset_name", "SWE-bench/SWE-bench_Verified",
-        "--split", "test",
-        "--trace_output_dir", str(trace_output_dir),
-        "--trace_level", "line",
-        "--memory_tracking", "both",
-        "--dual_trace",
-        "--compress",
-        "--max_workers", str(max_workers),
-        "--timeout", str(timeout),
-        "--instance_ids", *instance_ids,
-    ]
     old_argv = sys.argv
     sys.argv = argv
     try:
-        run_batch_traced.main()
+        module.main()
     finally:
         sys.argv = old_argv
+
+
+def mine_walltime(out_dir: Path, ids: list[str], workers: int, timeout: int) -> None:
+    _invoke(run_batch_walltime, [
+        "run_batch_walltime",
+        "--run_id", TRACERS["walltime"][0],
+        "--walltime_output_dir", str(out_dir),
+        "--dataset_name", "SWE-bench/SWE-bench_Verified", "--split", "test",
+        "--workers", str(workers), "--timeout", str(timeout),
+        "--instance_ids", *ids,
+    ])
+
+
+def mine_cprofile(out_dir: Path, ids: list[str], workers: int, timeout: int) -> None:
+    _invoke(run_batch_cprofile, [
+        "run_batch_cprofile",
+        "--run_id", TRACERS["cprofile"][0],
+        "--profile_output_dir", str(out_dir),
+        "--dataset_name", "SWE-bench/SWE-bench_Verified", "--split", "test",
+        "--workers", str(workers), "--timeout", str(timeout),
+        "--instance_ids", *ids,
+    ])
+
+
+def mine_memprof(out_dir: Path, ids: list[str], workers: int, timeout: int) -> None:
+    _invoke(run_batch_memprof, [
+        "run_batch_memprof",
+        "--run_id", TRACERS["memprof"][0],
+        "--memprof_output_dir", str(out_dir),
+        "--dataset_name", "SWE-bench/SWE-bench_Verified", "--split", "test",
+        "--workers", str(workers), "--timeout", str(timeout),
+        "--instance_ids", *ids,
+    ])
+
+
+def mine_heavy(out_dir: Path, ids: list[str], workers: int, timeout: int) -> None:
+    """The heavy line-level + memory pass — same paper settings as before.
+
+    Idempotent via run_batch_traced.get_traced_instances: any instance already
+    carrying trace_output.* + repo_snapshot/ under <out_dir>/traces is skipped,
+    so a completed heavy run is never re-mined.
+    """
+    _invoke(run_batch_traced, [
+        "run_batch_traced",
+        "--mode", "all",
+        "--dataset_name", "SWE-bench/SWE-bench_Verified", "--split", "test",
+        "--trace_output_dir", str(out_dir / TRACERS["heavy"][0]),
+        "--trace_level", "line", "--memory_tracking", "both",
+        "--dual_trace", "--compress",
+        "--max_workers", str(workers), "--timeout", str(timeout),
+        "--instance_ids", *ids,
+    ])
+
+
+_MINERS = {
+    "walltime": mine_walltime,
+    "cprofile": mine_cprofile,
+    "memprof": mine_memprof,
+    "heavy": mine_heavy,
+}
+
+
+def _heavy_already_traced(out_dir: Path, ids: list[str]) -> int:
+    """How many of `ids` the heavy pass has already produced (and will skip)."""
+    done = run_batch_traced.get_traced_instances(str(out_dir / TRACERS["heavy"][0]))
+    return sum(1 for i in ids if i in done)
+
+
+def mine_selected(
+    out_dir: Path, tracers: list[str], instance_ids: list[str],
+    max_workers: int, timeout: int,
+) -> None:
+    """Run each selected tracer in turn (lightest first)."""
+    for name in tracers:
+        subdir, desc = TRACERS[name]
+        _print(f"    → [{name}] {desc}")
+        if name == "heavy":
+            n_done = _heavy_already_traced(out_dir, instance_ids)
+            _print(f"       {n_done}/{len(instance_ids)} already mined under "
+                   f"{out_dir / subdir} — those are skipped (no re-trace)")
+        _MINERS[name](out_dir, instance_ids, max_workers, timeout)
 
 
 # ---------------------------------------------------------------------------
@@ -301,10 +420,23 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument("--out_dir", default="data/reproduction",
-                   help="Output root. Traces go to <out_dir>/traces (kept separate "
-                        "from the published data/dl4c/traces).")
+                   help="Output root. Each tracer writes its own subdir "
+                        "(<out_dir>/{walltime,cprofile,memprof,traces}), all kept "
+                        "separate from the published data/dl4c/traces. Point this "
+                        "at wherever your existing heavy run lives (e.g. "
+                        "data/reproduction_server) so it is recognized and skipped.")
+    p.add_argument("--tracers", nargs="+", choices=TRACER_NAMES, default=TRACER_NAMES,
+                   help="Which tracers to mine (default: all four). Use "
+                        "'--tracers walltime cprofile memprof' to skip the heavy "
+                        "pass entirely.")
     p.add_argument("--max_workers", type=int, default=1,
-                   help="Parallel mining workers (passed to run_batch_traced).")
+                   help="Parallel container workers WITHIN this process (passed "
+                        "to each batch tracer).")
+    p.add_argument("--shard", default=None, metavar="I/N",
+                   help="Process only instance shard I of N (0-based), e.g. "
+                        "'0/4'. Launch N copies with 0/N…(N-1)/N to parallelize "
+                        "mining across processes; shards are disjoint and every "
+                        "tracer resumes, so concurrent runs never repeat work.")
     p.add_argument("--timeout", type=int, default=900, help="Per-instance trace timeout (s).")
     p.add_argument("--max_instances", type=int, default=None,
                    help="Cap the number of instances mined (smoke tests).")
@@ -317,7 +449,7 @@ def main() -> None:
     args = p.parse_args()
 
     out_dir = Path(args.out_dir)
-    traces_dir = out_dir / "traces"
+    traces_dir = out_dir / TRACERS["heavy"][0]
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Step 1
@@ -325,6 +457,11 @@ def main() -> None:
     instance_ids = args.instance_ids or load_environment_instances()
     if args.max_instances:
         instance_ids = instance_ids[: args.max_instances]
+    if args.shard:
+        shard_i, shard_n = _parse_shard(args.shard)
+        instance_ids = instance_ids[shard_i::shard_n]
+        _print(f"      shard {shard_i}/{shard_n}: this process handles "
+               f"{len(instance_ids)} of the instances")
     _print(f"      {len(instance_ids)} instances to reproduce")
 
     benchmark_index = load_benchmark_index()
@@ -332,15 +469,35 @@ def main() -> None:
 
     # Step 2
     if args.skip_trace:
-        _print("[2/4] --skip_trace set; using traces already in "
-               f"{traces_dir}")
+        _print(f"[2/4] --skip_trace set; using traces already under {out_dir}")
     else:
-        _print(f"[2/4] Mining traces into {traces_dir} (needs Docker) …")
-        traces_dir.mkdir(parents=True, exist_ok=True)
-        mine_traces(traces_dir, instance_ids, args.max_workers, args.timeout)
+        _print(f"[2/4] Mining {len(args.tracers)} tracer(s) into {out_dir} "
+               f"(needs Docker): {', '.join(args.tracers)}")
+        mine_selected(out_dir, args.tracers, instance_ids,
+                      args.max_workers, args.timeout)
+
+    # When sharding, steps 3/4 are a GLOBAL post-process over all instances —
+    # running them per shard would race on traces_reproduced.jsonl and each see
+    # only its subset. Mine here; build the table + comparison once afterwards
+    # with a single `--skip_trace` pass.
+    if args.shard and not args.skip_trace:
+        _print(f"[3/4] --shard set; skipping the global table + comparison. "
+               f"After all shards finish, run once:\n"
+               f"      uv run python reproduction/reproduce_traces.py "
+               f"--out_dir {args.out_dir} --skip_trace")
+        return
+
+    # Steps 3/4 describe the HEAVY run specifically (the published -traces
+    # dataset is heavy line-level data). Skip them when there is no heavy run
+    # to read — e.g. '--tracers walltime cprofile memprof' with no prior heavy
+    # traces on disk.
+    if not traces_dir.exists():
+        _print(f"[3/4] No heavy traces under {traces_dir}; skipping the "
+               f"heavy trace table + comparison (light tracers mined above).")
+        return
 
     # Step 3
-    _print("[3/4] Building reproduced trace table …")
+    _print("[3/4] Building reproduced heavy trace table …")
     reproduced = build_reproduced_table(benchmark_index, traces_dir)
     table_path = out_dir / "traces_reproduced.jsonl"
     with table_path.open("w") as f:
