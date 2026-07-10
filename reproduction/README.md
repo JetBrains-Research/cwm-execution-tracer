@@ -67,6 +67,25 @@ shard I of N. Launch N invocations with `--shard 0/N … (N-1)/N` to spread mini
 across processes — shards are disjoint and every tracer resumes, so concurrent
 runs never repeat work. Under `--shard`, the global table/comparison (steps 3–4)
 is skipped; run one `--skip_trace` pass after all shards finish to build it.
+Always parallelize by **instance shard** (not by launching the same instances in
+two processes): SWE-bench names containers `sweb.eval.<instance>.<run_id>`, so
+two processes mining the same instance collide on that name.
+
+**`409 Conflict — container name already in use`.** A previous pass was
+interrupted and left a container behind (SWE-bench's `build_container` won't
+reuse a stale one). Mining reaps leftover **non-running** `sweb.eval.<owned
+instance>.*` containers automatically before each run (disable with
+`--no-reap_stale`). To clear them by hand:
+`docker ps -a --filter name=sweb.eval --filter status=created --filter status=exited -q | xargs -r docker rm -f`.
+
+**`404 ImageNotFound` during startup (`list_images`).** SWE-bench's
+`list_images` inspects each image one-by-one and races with a concurrent shard
+removing an image (upstream warns "don't use this in multi-threaded context"),
+aborting the whole light-tracer pass. `reproduce_traces.py` installs a
+race-free replacement on import (single low-level `api.images()` call, no
+per-image inspect), so parallel runs no longer hit this. The heavy pass runs as
+a subprocess where such a race would fail only the affected instance, not the
+whole run.
 
 What it does:
 

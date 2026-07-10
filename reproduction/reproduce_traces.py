@@ -71,6 +71,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import subprocess
 import sys
 from pathlib import Path
 from statistics import median
@@ -96,6 +97,49 @@ from execution_tracer.scripts import (
 )
 
 
+def _install_racefree_list_images() -> None:
+    """Replace swebench's ``list_images`` with a concurrency-safe variant.
+
+    Upstream ``list_images`` does ``client.images.list(all=True)``, which lists
+    image IDs and then calls ``inspect_image`` on each. Under parallel mining
+    another process can remove an image between the list and the inspect,
+    raising ``404 ImageNotFound`` — and because the light tracers call this at
+    STARTUP (before the per-instance loop), it aborts the entire pass. Upstream
+    even warns "don't use this in multi-threaded context".
+
+    The low-level ``client.api.images(all=True)`` returns ``RepoTags`` in a
+    single call with no follow-up inspect, so it cannot race. We patch the name
+    both at its source and in each already-imported in-process harness module
+    (the three light tracers run in-process; heavy runs as a subprocess and is
+    per-instance isolated, so a race there fails only one instance).
+    """
+    def _safe(client):
+        return {
+            tag
+            for img in client.api.images(all=True)
+            for tag in (img.get("RepoTags") or [])
+            if tag and tag != "<none>:<none>"
+        }
+
+    try:
+        import swebench.harness.docker_utils as _du
+        _du.list_images = _safe
+    except Exception:  # noqa: BLE001 — best effort; fall back to upstream
+        pass
+    for modname in (
+        "execution_tracer.legacy_swebench_harness.run_walltime",
+        "execution_tracer.legacy_swebench_harness.run_cprofile",
+        "execution_tracer.legacy_swebench_harness.run_memprof",
+        "execution_tracer.legacy_swebench_harness.run_traced",
+    ):
+        mod = sys.modules.get(modname)
+        if mod is not None and hasattr(mod, "list_images"):
+            mod.list_images = _safe
+
+
+_install_racefree_list_images()
+
+
 HUB_ORG = "JetBrains-Research"
 ENVIRONMENTS_DS = f"{HUB_ORG}/cwm-benchmarks-dl4c-environments"
 BENCHMARK_DS = f"{HUB_ORG}/cwm-benchmarks-dl4c-benchmark"
@@ -110,6 +154,46 @@ _GLOBAL_META_KEYS = (
 def _print(*a, **k):
     k.setdefault("flush", True)
     print(*a, **k)
+
+
+def _reap_stale_containers(instance_ids: list[str]) -> int:
+    """Remove leftover NON-running SWE-bench eval containers for owned instances.
+
+    SWE-bench names eval containers ``sweb.eval.<instance_id>.<run_id>`` (every
+    tracer embeds the instance id: heavy is ``…​.trace_single_<iid>``, the light
+    three are ``…​.<tracer>``). If a pass is interrupted (kill / OOM / crash) the
+    container is left behind, and the next attempt fails to re-create it with a
+    ``409 Conflict``. We remove only containers whose name starts with
+    ``sweb.eval.<owned_id>.`` AND that are not currently running — so a
+    concurrently-running shard's live container (a different, disjoint instance)
+    is never touched.
+    """
+    owned = tuple(f"sweb.eval.{iid}." for iid in instance_ids)
+    try:
+        res = subprocess.run(
+            ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.State}}"],
+            capture_output=True, text=True, timeout=60,
+        )
+    except Exception as e:  # noqa: BLE001 — docker missing / daemon down
+        _print(f"      (skipping stale-container reap: {e})")
+        return 0
+    if res.returncode != 0:
+        return 0
+    reaped = 0
+    for line in res.stdout.splitlines():
+        name, _, state = line.partition("\t")
+        name, state = name.strip(), state.strip().lower()
+        # Leave anything alive — a running/paused container may belong to a
+        # concurrent shard (or this run, if invoked oddly).
+        if state in ("running", "restarting", "paused", "removing"):
+            continue
+        if name.startswith(owned):
+            subprocess.run(["docker", "rm", "-f", name],
+                           capture_output=True, text=True, timeout=30)
+            reaped += 1
+    if reaped:
+        _print(f"      reaped {reaped} stale container(s) from interrupted runs")
+    return reaped
 
 
 def _parse_shard(spec: str) -> tuple[int, int]:
@@ -437,6 +521,12 @@ def main() -> None:
                         "'0/4'. Launch N copies with 0/N…(N-1)/N to parallelize "
                         "mining across processes; shards are disjoint and every "
                         "tracer resumes, so concurrent runs never repeat work.")
+    p.add_argument("--reap_stale", action=argparse.BooleanOptionalAction, default=True,
+                   help="Before mining, remove leftover NON-running SWE-bench "
+                        "containers (sweb.eval.<owned-instance>.*) from interrupted "
+                        "runs, which otherwise cause '409 container name already in "
+                        "use'. Safe under --shard (owned/disjoint instances, never "
+                        "removes a running container).")
     p.add_argument("--timeout", type=int, default=900, help="Per-instance trace timeout (s).")
     p.add_argument("--max_instances", type=int, default=None,
                    help="Cap the number of instances mined (smoke tests).")
@@ -471,6 +561,8 @@ def main() -> None:
     if args.skip_trace:
         _print(f"[2/4] --skip_trace set; using traces already under {out_dir}")
     else:
+        if args.reap_stale:
+            _reap_stale_containers(instance_ids)
         _print(f"[2/4] Mining {len(args.tracers)} tracer(s) into {out_dir} "
                f"(needs Docker): {', '.join(args.tracers)}")
         mine_selected(out_dir, args.tracers, instance_ids,
