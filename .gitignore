@@ -6,5 +6,4 @@ data/
 __pycache__/
 *.egg-info/
 
-# A temporary view on the benchmarks repo
- ext-cwm-benchmarks/*
+logs/
