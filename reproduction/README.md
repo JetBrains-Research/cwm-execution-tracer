@@ -72,11 +72,13 @@ two processes): SWE-bench names containers `sweb.eval.<instance>.<run_id>`, so
 two processes mining the same instance collide on that name.
 
 **`409 Conflict — container name already in use`.** A previous pass was
-interrupted and left a container behind (SWE-bench's `build_container` won't
-reuse a stale one). Mining reaps leftover **non-running** `sweb.eval.<owned
-instance>.*` containers automatically before each run (disable with
-`--no-reap_stale`). To clear them by hand:
-`docker ps -a --filter name=sweb.eval --filter status=created --filter status=exited -q | xargs -r docker rm -f`.
+interrupted and left a container behind — often still **running**, since a
+killed client doesn't stop its container — and SWE-bench's `build_container`
+won't reuse or replace it. Mining force-removes leftover `sweb.eval.<owned
+instance>.*` containers (running or not) automatically before each run (disable
+with `--no-reap_stale`); this is safe because it only touches this invocation's
+own instances and runs before any of its containers start. To clear one by hand:
+`docker rm -f sweb.eval.<instance>.<tracer>` (e.g. `…astropy__astropy-13398.cprofile`).
 
 **`404 ImageNotFound` during startup (`list_images`).** SWE-bench's
 `list_images` inspects each image one-by-one and races with a concurrent shard

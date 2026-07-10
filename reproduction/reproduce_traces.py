@@ -157,43 +157,44 @@ def _print(*a, **k):
 
 
 def _reap_stale_containers(instance_ids: list[str]) -> int:
-    """Remove leftover NON-running SWE-bench eval containers for owned instances.
+    """Force-remove leftover SWE-bench eval containers for owned instances.
 
     SWE-bench names eval containers ``sweb.eval.<instance_id>.<run_id>`` (every
     tracer embeds the instance id: heavy is ``…​.trace_single_<iid>``, the light
     three are ``…​.<tracer>``). If a pass is interrupted (kill / OOM / crash) the
-    container is left behind, and the next attempt fails to re-create it with a
-    ``409 Conflict``. We remove only containers whose name starts with
-    ``sweb.eval.<owned_id>.`` AND that are not currently running — so a
-    concurrently-running shard's live container (a different, disjoint instance)
-    is never touched.
+    container is left behind — often still **running**, since a killed client
+    doesn't stop its container — and the next attempt fails to re-create the
+    name with a ``409 Conflict``.
+
+    We ``docker rm -f`` every container whose name starts with
+    ``sweb.eval.<owned_id>.``, running or not: the name is deterministic and any
+    pre-existing one will block creation. This is safe because it only touches
+    instances THIS invocation owns, and it runs *before* any container of ours
+    is created — so with disjoint ``--shard`` instances a matching running
+    container can only be an orphan from a killed run, never a live peer shard.
+    (Do not run overlapping, non-sharded invocations over the same instances;
+    they would fight over these names regardless.)
     """
     owned = tuple(f"sweb.eval.{iid}." for iid in instance_ids)
     try:
         res = subprocess.run(
-            ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.State}}"],
+            ["docker", "ps", "-a", "--format", "{{.Names}}"],
             capture_output=True, text=True, timeout=60,
         )
     except Exception as e:  # noqa: BLE001 — docker missing / daemon down
-        _print(f"      (skipping stale-container reap: {e})")
+        _print(f"      (skipping container reap: {e})")
         return 0
     if res.returncode != 0:
         return 0
-    reaped = 0
-    for line in res.stdout.splitlines():
-        name, _, state = line.partition("\t")
-        name, state = name.strip(), state.strip().lower()
-        # Leave anything alive — a running/paused container may belong to a
-        # concurrent shard (or this run, if invoked oddly).
-        if state in ("running", "restarting", "paused", "removing"):
-            continue
-        if name.startswith(owned):
-            subprocess.run(["docker", "rm", "-f", name],
-                           capture_output=True, text=True, timeout=30)
-            reaped += 1
-    if reaped:
-        _print(f"      reaped {reaped} stale container(s) from interrupted runs")
-    return reaped
+    names = [n.strip() for n in res.stdout.splitlines()
+             if n.strip().startswith(owned)]
+    for name in names:
+        subprocess.run(["docker", "rm", "-f", name],
+                       capture_output=True, text=True, timeout=60)
+    if names:
+        _print(f"      reaped {len(names)} leftover container(s) for owned "
+               f"instances (incl. running orphans)")
+    return len(names)
 
 
 def _parse_shard(spec: str) -> tuple[int, int]:
@@ -522,11 +523,12 @@ def main() -> None:
                         "mining across processes; shards are disjoint and every "
                         "tracer resumes, so concurrent runs never repeat work.")
     p.add_argument("--reap_stale", action=argparse.BooleanOptionalAction, default=True,
-                   help="Before mining, remove leftover NON-running SWE-bench "
-                        "containers (sweb.eval.<owned-instance>.*) from interrupted "
-                        "runs, which otherwise cause '409 container name already in "
-                        "use'. Safe under --shard (owned/disjoint instances, never "
-                        "removes a running container).")
+                   help="Before mining, force-remove leftover SWE-bench containers "
+                        "(sweb.eval.<owned-instance>.*) from interrupted runs — "
+                        "including still-running orphans — which otherwise cause "
+                        "'409 container name already in use'. Only touches instances "
+                        "this invocation owns and runs before any of ours start, so "
+                        "it is safe under --shard (disjoint instances).")
     p.add_argument("--timeout", type=int, default=900, help="Per-instance trace timeout (s).")
     p.add_argument("--max_instances", type=int, default=None,
                    help="Cap the number of instances mined (smoke tests).")
